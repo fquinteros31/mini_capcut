@@ -4,7 +4,6 @@ import math
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from time import monotonic
 from uuid import uuid4
 
@@ -15,6 +14,7 @@ from ..managed_assets import file_signature
 from ..media import Cancelled, MediaError, Tools
 from ..projects import referenced_paths
 from ..render import Edit, export_mp4, preview_bounds
+from ..session_cleanup import RETRY_INTERVAL_MS, RETRY_SECONDS, TemporarySession, log_cleanup_failure
 from .jobs import Jobs
 
 
@@ -61,7 +61,7 @@ class QuickPreview(QObject):
         self.jobs.finished.connect(self._finished)
         self.session = None
         self.cleanup_deadline = None
-        self.cleanup_timer = QTimer(self, interval=40, singleShot=True)
+        self.cleanup_timer = QTimer(self, interval=RETRY_INTERVAL_MS, singleShot=True)
         self.cleanup_timer.timeout.connect(self.idle)
         self.segments = OrderedDict()
         self.retired = set()
@@ -102,7 +102,8 @@ class QuickPreview(QObject):
         request = self.pending
         try:
             if self.session is None:
-                self.session = TemporaryDirectory(prefix="mvs-vista-rapida-", ignore_cleanup_errors=True)
+                self.session = TemporarySession(prefix="mvs-vista-rapida-")
+                self.cleanup_deadline = None
         except OSError as error:
             self.pending = None
             self.failed.emit(str(error))
@@ -170,13 +171,16 @@ class QuickPreview(QObject):
     def cleanup(self):
         if self.cleanup_deadline is None:
             self.invalidate()
-            self.cleanup_deadline = monotonic() + 2
+            self.cleanup_deadline = monotonic() + RETRY_SECONDS
         if self.session is None:
             return True
-        directory = Path(self.session.name)
-        self.session.cleanup()
-        if directory.exists() and monotonic() < self.cleanup_deadline:
-            self.cleanup_timer.start()
-            return False
+        error = self.session.cleanup()
+        if self.session.path.exists():
+            if monotonic() < self.cleanup_deadline:
+                self.cleanup_timer.start()
+                return False
+            log_cleanup_failure(self.session.path, error)
+        self.cleanup_timer.stop()
         self.session = None
+        self.cleanup_deadline = None
         return True

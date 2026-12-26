@@ -2785,23 +2785,20 @@ class MainWindow(QMainWindow):
             self.setEnabled(False)
             self.project_menu.stop_recent_check()
             self.quick_preview.cancel()
-            self.project_menu.history_timer.stop()
-            self.project_menu.autosave.stop()
-            self.project_menu.autosave_deadline.stop()
+            self.preview.player.pause()
             self.preview.canvas.stop()
             self.preview.photo.stop()
             self.waveforms.stop()
             self.thumbnails.stop()
             self.library.stop_thumbnails()
+        self.project_menu.stop_timers()
         if any(job.cancel is not None for job in (self.preview.canvas.jobs, self.preview.photo.jobs, self.quick_preview.jobs,
                                                    self.waveforms.jobs, self.thumbnails.jobs,
                                                    self.library.thumbnails.jobs, self.project_menu.recovery_jobs,
-                                                   self.engine_shutdown)):
+                                                   self.project_menu.recent_jobs, self.engine_shutdown)):
             event.ignore()
             return
-        self.preview.load()
-        self.preview.player.setVideoOutput(None)
-        self.preview.player.setAudioOutput(None)
+        self.preview.detach()
         if self.assistant_engines:
             engines = tuple(self.assistant_engines.values())
             self.assistant_engines.clear()
@@ -2816,16 +2813,19 @@ class MainWindow(QMainWindow):
         if not self.quick_preview.cleanup():
             event.ignore()
             return
-        self.output.cleanup()
+        if not self.output.cleanup():
+            event.ignore()
+            return
         self.close_pending = False
         self.close_complete = True
         super().closeEvent(event)
 
-    def _canvas_idle(self):
+    def _canvas_idle(self, *_args):
         if self.close_pending and all(job.cancel is None for job in
                                         (self.jobs, self.preview.canvas.jobs, self.preview.photo.jobs, self.quick_preview.jobs,
                                          self.waveforms.jobs, self.thumbnails.jobs, self.project_menu.recovery_jobs,
-                                         self.library.thumbnails.jobs, self.engine_shutdown)):
+                                         self.project_menu.recent_jobs, self.library.thumbnails.jobs,
+                                         self.engine_shutdown)):
             self.close()
 
     def _engines_stopped(self, _result, error):

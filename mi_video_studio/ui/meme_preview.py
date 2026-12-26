@@ -3,7 +3,6 @@
 import math
 from dataclasses import replace
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from time import monotonic
 from uuid import uuid4
 
@@ -17,6 +16,7 @@ from PySide6.QtWidgets import (QCheckBox, QDoubleSpinBox, QFormLayout, QLabel, Q
 from ..library import asset_path, chroma_available
 from ..media import Cancelled, MediaError
 from ..render import MAX_TIMELINE_TIME, MEME_PREVIEW_SECONDS, Overlay, render_meme_preview
+from ..session_cleanup import RETRY_INTERVAL_MS, RETRY_SECONDS, TemporarySession, log_cleanup_failure
 from .jobs import Jobs
 
 
@@ -43,7 +43,7 @@ class MemePreview(QWidget):
         self.jobs.finished.connect(self._finished)
         self.debounce = QTimer(self, interval=120, singleShot=True)
         self.debounce.timeout.connect(self._probe)
-        self.cleanup_timer = QTimer(self, interval=40, singleShot=True)
+        self.cleanup_timer = QTimer(self, interval=RETRY_INTERVAL_MS, singleShot=True)
         self.cleanup_timer.timeout.connect(self.idle)
 
         layout = QVBoxLayout(self)
@@ -268,7 +268,8 @@ class MemePreview(QWidget):
             return
         try:
             if self.session is None:
-                self.session = TemporaryDirectory(prefix="mvs-meme-previo-", ignore_cleanup_errors=True)
+                self.session = TemporarySession(prefix="mvs-meme-previo-")
+                self.cleanup_deadline = None
         except OSError as error:
             self.status.setText(str(error))
             return
@@ -332,11 +333,14 @@ class MemePreview(QWidget):
             return False
         if self.session is not None:
             if self.cleanup_deadline is None:
-                self.cleanup_deadline = monotonic() + 2
-            folder = Path(self.session.name)
-            self.session.cleanup()
-            if folder.exists() and monotonic() < self.cleanup_deadline:
-                self.cleanup_timer.start()
-                return False
+                self.cleanup_deadline = monotonic() + RETRY_SECONDS
+            error = self.session.cleanup()
+            if self.session.path.exists():
+                if monotonic() < self.cleanup_deadline:
+                    self.cleanup_timer.start()
+                    return False
+                log_cleanup_failure(self.session.path, error)
+            self.cleanup_timer.stop()
             self.session = None
+            self.cleanup_deadline = None
         return True

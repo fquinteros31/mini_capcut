@@ -1,14 +1,15 @@
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from time import monotonic
 from uuid import uuid4
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import QTimer, Qt, QUrl
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QProgressBar, QPushButton, QSizePolicy, QSlider
 
 from ..media import Cancelled, MediaError
 from ..render import export_mp4, preview_bounds
+from ..session_cleanup import RETRY_INTERVAL_MS, RETRY_SECONDS, TemporarySession, log_cleanup_failure
 from ..subtitles import format_time
 from .jobs import Jobs
 from .remove_interval import IntervalDialog
@@ -25,6 +26,10 @@ class PreviewIntervalDialog(IntervalDialog):
         self.jobs.finished.connect(self._finished)
         self.closing = None
         self.session = None
+        self.cleanup_deadline = None
+        self.cleanup_result = None
+        self.cleanup_timer = QTimer(self, interval=RETRY_INTERVAL_MS, singleShot=True)
+        self.cleanup_timer.timeout.connect(self._retry_cleanup_done)
         self.path = None
         self.bounds = None
         if round(position * edit.fps) >= round(edit.duration * edit.fps):
@@ -120,7 +125,8 @@ class PreviewIntervalDialog(IntervalDialog):
             return
         try:
             if self.session is None:
-                self.session = TemporaryDirectory(prefix="mvs-tramo-", ignore_cleanup_errors=True)
+                self.session = TemporarySession(prefix="mvs-tramo-")
+                self.cleanup_deadline = None
         except OSError as error:
             self.summary.setText(str(error))
             return
@@ -159,6 +165,27 @@ class PreviewIntervalDialog(IntervalDialog):
             self.player.setSource(QUrl.fromLocalFile(str(path)))
             self.player.play()
 
+    def _finish_done(self, result):
+        if self.session is not None:
+            if self.cleanup_deadline is None:
+                self.cleanup_deadline = monotonic() + RETRY_SECONDS
+            error = self.session.cleanup()
+            if self.session.path.exists():
+                if monotonic() < self.cleanup_deadline:
+                    self.cleanup_result = result
+                    self.cleanup_timer.start()
+                    return
+                log_cleanup_failure(self.session.path, error)
+            self.cleanup_timer.stop()
+            self.session = None
+            self.cleanup_deadline = None
+            self.cleanup_result = None
+        super().done(result)
+
+    def _retry_cleanup_done(self):
+        if self.cleanup_result is not None:
+            self._finish_done(self.cleanup_result)
+
     def done(self, result):
         if self.jobs.cancel:
             self.closing = result
@@ -167,7 +194,4 @@ class PreviewIntervalDialog(IntervalDialog):
             return
         self.player.stop()
         self.player.setSource(QUrl())
-        if self.session:
-            self.session.cleanup()
-            self.session = None
-        super().done(result)
+        self._finish_done(result)

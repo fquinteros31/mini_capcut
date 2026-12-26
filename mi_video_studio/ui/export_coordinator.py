@@ -1,13 +1,15 @@
 """Prepara el destino y programa la vista completa o la exportación del montaje."""
 
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from time import monotonic
 from uuid import uuid4
 
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QMessageBox
 
 from ..edit_settings import EXPORT_ENCODERS, ExportOptions, H264Encoder
 from ..media import MediaError, protect_sources
+from ..session_cleanup import RETRY_INTERVAL_MS, RETRY_SECONDS, TemporarySession, log_cleanup_failure
 
 
 class ExportCoordinator:
@@ -18,12 +20,16 @@ class ExportCoordinator:
         self.show_status = show_status
         self.locate_issue = locate_issue
         self.preview_session = None
+        self.cleanup_deadline = None
+        self.cleanup_timer = QTimer(parent, interval=RETRY_INTERVAL_MS, singleShot=True)
+        self.cleanup_timer.timeout.connect(self._retry_cleanup)
 
     def start_preview(self, tools, edit, *, exporter, pause, on_ready, on_discard):
         try:
             edit.validate()
             if self.preview_session is None:
-                self.preview_session = TemporaryDirectory(prefix="mi-video-studio-", ignore_cleanup_errors=True)
+                self.preview_session = TemporarySession(prefix="mi-video-studio-")
+                self.cleanup_deadline = None
             target = Path(self.preview_session.name) / f"{uuid4().hex}.mp4"
         except (MediaError, OSError) as error:
             QMessageBox.warning(self.parent, "Preparar video", str(error))
@@ -90,7 +96,25 @@ class ExportCoordinator:
         label = EXPORT_ENCODERS[encoder] if encoder == requested else "CPU tras fallo de Quick Sync"
         self.show_status(f"Exportado con {label}: {path}")
 
+    def _retry_cleanup(self):
+        idle = getattr(self.parent, "_canvas_idle", None)
+        if callable(idle):
+            idle()
+
     def cleanup(self):
-        if self.preview_session is not None:
-            self.preview_session.cleanup()
-            self.preview_session = None
+        if self.preview_session is None:
+            self.cleanup_deadline = None
+            return True
+        if self.cleanup_deadline is None:
+            self.cleanup_deadline = monotonic() + RETRY_SECONDS
+        session = self.preview_session
+        error = session.cleanup()
+        if session.path.exists():
+            if monotonic() < self.cleanup_deadline:
+                self.cleanup_timer.start()
+                return False
+            log_cleanup_failure(session.path, error)
+        self.cleanup_timer.stop()
+        self.preview_session = None
+        self.cleanup_deadline = None
+        return True

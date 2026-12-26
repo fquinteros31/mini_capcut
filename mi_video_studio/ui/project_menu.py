@@ -187,6 +187,7 @@ class ProjectMenu(QPushButton):
                     label.setText("Disponible" if present else "No disponible")
                     action.setEnabled(present)
             self._check_recents()
+        self.window._canvas_idle()
 
     def _forget(self, path):
         self._store_recents(item for item in self._recents() if item != _absolute(path))
@@ -195,6 +196,11 @@ class ProjectMenu(QPushButton):
         self.pending_recents = ()
         if self.recent_jobs.cancel is not None:
             self.recent_jobs.cancel.set()
+
+    def stop_timers(self):
+        self.history_timer.stop()
+        self.autosave.stop()
+        self.autosave_deadline.stop()
 
     def _recovery_files(self):
         copies = []

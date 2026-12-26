@@ -18,6 +18,10 @@ from mi_video_studio.audio_tracks import AudioPart
 from mi_video_studio.local_assistant import MODELS, Ollama
 from mi_video_studio.media import Cancelled, Media, MediaError, Tools, capture
 from mi_video_studio.ollama_install import Release, install_release
+try:
+    from tests.qt_test_support import QtWindowTestCase
+except ModuleNotFoundError:
+    from qt_test_support import QtWindowTestCase
 from mi_video_studio.overlay_geometry import OverlayLoop, overlay_span
 from mi_video_studio.projects import Project
 from mi_video_studio.render import AudioClip, Edit
@@ -265,7 +269,7 @@ class AssistantPlanTests(unittest.TestCase):
 
 
 @unittest.skipUnless(os.getenv("MVS_TEST_UI") == "1", "Prueba gráfica opcional con MVS_TEST_UI=1")
-class AssistantInterfaceTests(unittest.TestCase):
+class AssistantInterfaceTests(QtWindowTestCase):
     def test_preview_confirm_and_undo_with_a_real_video(self):
         from PySide6.QtCore import QSettings
         from PySide6.QtTest import QTest

@@ -7,6 +7,10 @@ from threading import Event
 from unittest.mock import Mock, patch
 
 from mi_video_studio.media import Tools, capture
+try:
+    from tests.qt_test_support import QtWindowTestCase
+except ModuleNotFoundError:
+    from qt_test_support import QtWindowTestCase
 
 
 def wait_until(condition, *, timeout=5):
@@ -20,11 +24,17 @@ def wait_until(condition, *, timeout=5):
 
 
 def discard_and_close(window):
-    from PySide6.QtWidgets import QMessageBox
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QMessageBox
 
     with patch.object(window.project_menu, "ask_pending_changes", return_value=QMessageBox.StandardButton.Discard):
-        window.close()
-        wait_until(lambda: not window.close_pending)
+        if not window.close_complete:
+            window.close()
+        wait_until(lambda: window.close_complete, timeout=8)
+    QTest.qWait(0)
+    app = QApplication.instance()
+    if app is not None:
+        app.processEvents()
 
 
 def drive_library(window, action, wait):
@@ -43,7 +53,7 @@ def drive_library(window, action, wait):
 
 
 @unittest.skipUnless(os.getenv("MVS_TEST_UI") == "1", "Prueba gráfica opcional con MVS_TEST_UI=1")
-class InterfaceTests(unittest.TestCase):
+class InterfaceTests(QtWindowTestCase):
     def test_caption_canvas_renders_slide_at_project_height_and_accepts_drag(self):
         from dataclasses import replace
         from PySide6.QtCore import QPoint, Qt
@@ -3112,6 +3122,140 @@ class InterfaceTests(unittest.TestCase):
                 release.set()
                 discard_and_close(window)
                 app.processEvents()
+
+    def test_qt_profile_close_cleans_preview_sessions_twice_and_preserves_foreign_data(self):
+        from PySide6.QtCore import QSettings
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication
+        from mi_video_studio.projects import Marker, Project
+        from mi_video_studio.render import Edit
+        from mi_video_studio.ui.main_window import MainWindow
+
+        app = QApplication.instance() or QApplication([])
+        tools = Tools.detect()
+        root = self.qt_root
+        self.qt_library.mkdir(parents=True, exist_ok=True)
+        library_sentinel = self.qt_library / "ajena.txt"
+        library_sentinel.write_text("biblioteca ajena", encoding="utf-8")
+        self.qt_recovery.mkdir(parents=True, exist_ok=True)
+        foreign_recovery = self.qt_recovery / "sesion-ajena.mvs"
+        foreign_recovery.write_text("recuperación ajena", encoding="utf-8")
+        settings = QSettings(str(self.qt_settings), QSettings.Format.IniFormat)
+        settings.setValue("projects/recent", [str(root / "otro-proyecto.mvs")])
+        settings.setValue("library/recent_use", ["identificador-ajeno"])
+        settings.sync()
+        del settings
+        settings_bytes = self.qt_settings.read_bytes()
+        library_bytes = library_sentinel.read_bytes()
+        recovery_bytes = foreign_recovery.read_bytes()
+        source = root / "base.mp4"
+        capture([tools.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=blue:s=160x90:r=30:d=0.5",
+                 "-c:v", "libx264", source])
+        media = tools.probe(source)
+        project = Project((media,), Edit(media, 0, 0.5, edge=0))
+        checkpoints = []
+        for session in range(2):
+            window = MainWindow()
+            menu = window.project_menu
+            self.assertEqual(Path(window.settings.fileName()), self.qt_settings)
+            self.assertEqual(menu.checkpoints, self.qt_recovery)
+            checkpoint = menu.checkpoint
+            checkpoints.append(checkpoint)
+            window.preview.audio.setMuted(True)
+            window.show()
+            window.restore_project(project)
+            window.render(True)
+            wait_until(lambda: window.proxy is not None, timeout=10)
+            proxy, proxy_dir = window.proxy, window.proxy.parent
+            self.assertTrue(proxy_dir.is_dir())
+            wait_until(lambda: bool(window.preview.player.source().toLocalFile())
+                       and Path(window.preview.player.source().toLocalFile()).resolve() == proxy.resolve())
+            window.timeline.set_markers((Marker(100 + session, "Cambio"),))
+            menu.changed()
+            self.assertTrue(menu.history_timer.isActive())
+            self.assertTrue(menu.autosave.isActive())
+            self.assertTrue(menu.autosave_deadline.isActive())
+            discard_and_close(window)
+            self.assertTrue(window.close_complete)
+            self.assertFalse(window.isVisible())
+            self.assertFalse(menu.history_timer.isActive())
+            self.assertFalse(menu.autosave.isActive())
+            self.assertFalse(menu.autosave_deadline.isActive())
+            self.assertFalse(checkpoint.exists())
+            self.assertFalse(proxy_dir.exists())
+            self.assertIsNone(window.output.preview_session)
+            QTest.qWait(0)
+            app.processEvents()
+        QTest.qWait(2100)
+        for checkpoint in checkpoints:
+            self.assertFalse(checkpoint.exists())
+        self.assertEqual(self.qt_settings.read_bytes(), settings_bytes)
+        self.assertEqual(library_sentinel.read_bytes(), library_bytes)
+        self.assertEqual(foreign_recovery.read_bytes(), recovery_bytes)
+        self.assertEqual(set(self.qt_recovery.iterdir()), {foreign_recovery})
+
+    def test_output_preview_cleanup_retries_and_logs_when_file_stays_locked(self):
+        import shutil
+
+        from PySide6.QtCore import QObject
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication
+        from mi_video_studio.session_cleanup import TemporarySession
+        from mi_video_studio.ui.export_coordinator import ExportCoordinator
+
+        app = QApplication.instance() or QApplication([])
+
+        class Parent(QObject):
+            def __init__(self):
+                super().__init__()
+                self.idle = 0
+
+            def _canvas_idle(self):
+                self.idle += 1
+
+        parent = Parent()
+        coordinator = ExportCoordinator(parent, lambda *_: None, lambda *_: None,
+                                        lambda *_: None, lambda *_: None)
+        session = TemporarySession(prefix="mvs-output-lock-")
+        coordinator.preview_session = session
+        path = session.path
+        real_rmtree = shutil.rmtree
+        attempts = []
+
+        def locked_once(target):
+            attempts.append(target)
+            if len(attempts) == 1:
+                raise PermissionError("archivo en uso")
+            return real_rmtree(target)
+
+        locked = TemporarySession(prefix="mvs-output-final-")
+        locked_path = locked.path
+        try:
+            with patch("mi_video_studio.session_cleanup.shutil.rmtree", side_effect=locked_once):
+                self.assertFalse(coordinator.cleanup())
+                self.assertIs(coordinator.preview_session, session)
+                self.assertTrue(coordinator.cleanup_timer.isActive())
+                QTest.qWait(80)
+                self.assertGreaterEqual(parent.idle, 1)
+                self.assertTrue(coordinator.cleanup())
+            self.assertFalse(path.exists())
+            self.assertIsNone(coordinator.preview_session)
+
+            coordinator.preview_session = locked
+            with patch("mi_video_studio.session_cleanup.shutil.rmtree",
+                       side_effect=PermissionError("sigue en uso")), \
+                    patch("mi_video_studio.ui.export_coordinator.monotonic", side_effect=(100.0, 102.5)):
+                with self.assertLogs("mi_video_studio.session_cleanup", level="WARNING") as logs:
+                    self.assertTrue(coordinator.cleanup())
+            self.assertIn("No se pudo retirar", logs.output[0])
+            self.assertIsNone(coordinator.preview_session)
+            self.assertTrue(locked_path.exists())
+        finally:
+            coordinator.cleanup_timer.stop()
+            for leftover in (path, locked_path):
+                if leftover.exists():
+                    real_rmtree(leftover)
+            app.processEvents()
 
     def test_audio_mixer_selects_current_clip_and_keeps_other_levels(self):
         from PySide6.QtWidgets import QApplication

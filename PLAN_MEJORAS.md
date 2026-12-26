@@ -4,7 +4,7 @@ Revisión del código fuente local del 14 de diciembre de 2026. El código revis
 
 ## Cómo empezar
 
-**A01–A08, B01–B08, C01–C07, D01–D07 y E01–E10 implementadas. Quedan pendientes la evaluación visual en movimiento de D04 y la validación con voz chilena de D05. Siguiente entrega → F01, aislar pruebas y cerrar todos los recursos.**
+**A01–A08, B01–B08, C01–C07, D01–D07, E01–E10 y F01 implementadas. Quedan pendientes la evaluación visual en movimiento de D04 y la validación con voz chilena de D05. Siguiente entrega → F02, decisión de producto sobre editar sin modelos de IA.**
 
 **Ajustes solicitados antes de continuar D03.** La biblioteca del proyecto permite quitar un medio en uso con confirmación y Deshacer. Los menús de medios y bloques ofrecen el acceso al recorte de personas y al chroma verde. El menú de la fila de una capa permite quitar esa capa. Una superposición añadida al final se coloca antes para que quede visible. El monitor refresca el montaje al salir del lienzo y al mover el cabezal. La línea de tiempo tiene reproducción y pausa de la edición. El atajo Esc actúa también con la ventana de video en pantalla completa. Estos ajustes amplían C02, C03 y C04 y aprovechan el chroma de D03. D04 conserva las mejoras de calidad del recorte.
 
@@ -440,14 +440,15 @@ Pasaron 60 pruebas dirigidas: tres nuevas de lote para dos perfiles del mismo pr
 <a id="fase-f"></a>
 ## F. Pruebas, componentes y mantenimiento
 
-### [ ] F01 · Aislar pruebas y cerrar todos los recursos
+### [x] F01 · Aislar pruebas y cerrar todos los recursos
 
-**Reproducido.** Tras dos ejecuciones de Qt quedaron en total 24 carpetas con una recuperación de prueba y dos con un MP4 temporal. Se retiraron únicamente los elementos de esas ejecuciones. La causa exacta de cada archivo pendiente requiere comprobación. En varios casos el temporizador de autoguardado puede seguir activo después de cerrar. `preview_session` tolera errores de limpieza.
+**Implementada y verificada el 26 de diciembre de 2026.** `tests/qt_test_support.py` crea antes de cada prueba un perfil temporal para configuración, biblioteca, recuperación, fondos, derivados y marca, y sustituye los nombres importados en cada módulo sin cambiar globalmente `media.components_root`, de modo que FFmpeg, modelos y muestras siguen en lectura real. `InterfaceTests` hereda esa base y `discard_and_close` espera el cierre real y procesa eventos diferidos.
 
-1. Crear una base de pruebas de Qt en `tests/` que prepare perfil, configuración, biblioteca, recuperación y caché temporales **antes** de crear `MainWindow`. Inyectar rutas o sustituir los nombres importados en cada módulo. Mantener FFmpeg, los modelos y las muestras existentes en lectura. No cambiar globalmente `media.components_root` en pruebas que requieren FFmpeg real sin facilitarle otra ruta.
-2. En `ui/main_window.py::closeEvent` y `ui/project_menu.py` detener temporizadores de historial y recuperación al aceptar definitivamente el cierre. Antes de limpiar, detener reproducción, desvincular la fuente de Qt y esperar la finalización de trabajos propios mediante señales. Si Windows aún mantiene un archivo abierto, reintentar de forma acotada y registrar el fallo. No esconderlo en pruebas con `ignore_cleanup_errors=True`.
-3. En las pruebas esperar el cierre real y procesar eventos diferidos antes de salir de la carpeta temporal. Comprobar transcurrido el intervalo de autoguardado que no reaparece la ruta. Ejecutar dos veces en la misma sesión. Verificar que no cambian `settings.ini`, recientes, biblioteca ni recuperaciones ajenas.
-4. En `scripts/test.ps1` añadir una opción explícita de Qt sin pantalla con fuentes de Windows y escala. Distinguir en el resumen fallos, omisiones y pruebas que requieren hardware. Conservar el modo interactivo actual.
+`session_cleanup.TemporarySession` reemplaza los directorios temporales que ignoraban errores. `ExportCoordinator`, `QuickPreview`, `MemePreview` y `PreviewIntervalDialog` detienen la reproducción, desvinculan las fuentes de Qt, esperan sus trabajos y reintentan el retiro de forma acotada durante dos segundos; si el archivo sigue retenido registran el fallo con `logging`. `Preview.detach` limpia el reproductor y `MainWindow.closeEvent` detiene los temporizadores de historial y recuperación mediante `ProjectMenu.stop_timers`, pausa la reproducción, espera los trabajos propios —incluidos los recientes— y solo entonces limpia las sesiones.
+
+`scripts/test.ps1` incorpora `-Offscreen` con `QT_QPA_PLATFORM=offscreen`, escala 125 %, fuentes de Windows cargadas con `QFontDatabase` y `scripts/run_tests.py`, que resume pruebas ejecutadas, fallos, errores y omisiones separando hardware, entorno, opcionales y otras. El modo interactivo anterior se conserva sin `-Offscreen`.
+
+Pasaron 18 pruebas dirigidas: dos nuevas de limpieza temporal, dos nuevas de interfaz para aislamiento de configuración y reintento de sesiones, dos del asistente con la nueva base y regresiones de cierre, recuperación, autoguardado, vista rápida, tramo, perfiles de marca, biblioteca y memes. Se ejecutaron dos ventanas seguidas en la misma sesión, se esperó el intervalo de autoguardado sin que reapareciera la recuperación y se comprobaron intactos `settings.ini`, recientes, biblioteca y recuperaciones ajenas. Se retiraron los temporales de cada ejecución. Quedan pendientes la regresión completa, una ventana física y probar un bloqueo real de archivo en otro Windows.
 
 ### [ ] F02 · Decidir si se permite editar sin modelos de IA
 

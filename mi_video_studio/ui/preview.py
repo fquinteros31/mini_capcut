@@ -183,6 +183,15 @@ class Preview(QFrame):
         if segment:
             self._position(position)
 
+    def detach(self):
+        self.load()
+        self.player.stop()
+        self.player.setSource(QUrl())
+        self.player.setVideoOutput(None)
+        self.player.setAudioOutput(None)
+        self.photo.stop()
+        self.canvas.stop()
+
     def detach_segment(self):
         if not self.segment:
             return
