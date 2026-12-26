@@ -1717,6 +1717,8 @@ class MainWindow(QMainWindow):
             updated = dialog.edit
             self.project_menu.record_history()
             inspector = self.inspector
+            inspector.normalize_audio = updated.normalize_audio
+            inspector.noise_reduction = updated.noise_reduction
             inspector.set_clips(updated.clips, inspector.clip_index)
             inspector.set_layers(updated.overlays, inspector.layer_index)
             inspector.set_audio_tracks(updated.audio_tracks, inspector.audio_index, inspector.audio_part_index)

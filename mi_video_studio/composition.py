@@ -99,7 +99,7 @@ def _clip_input(args, clip, source_offset):
                  "-t", f"{source_offset + clip.source_duration + 0.5:.6f}", "-i", clip.media.path])
 
 
-def _audio_segment(filters, clip, index, label, frames, fps, volume, source_offset):
+def _audio_segment(filters, clip, index, label, frames, fps, volume, source_offset, denoise=""):
     samples = round(frames * 48000 / fps)
     if index is not None:
         # Change the sample clock by the same factor as the video clock to align transients.
@@ -109,7 +109,7 @@ def _audio_segment(filters, clip, index, label, frames, fps, volume, source_offs
             timing = f"atrim=start={source_offset:.9f}:duration={clip.source_duration:.9f},asetpts=PTS-{source_offset:.9f}/TB"
         source = (f"[{index}:a:{clip.media.audio_index}]{timing},"
                   f"aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,"
-                  f"{tempo}volume={volume / 100},apad")
+                  f"{tempo}{denoise}volume={volume / 100},apad")
     else:
         source = "anullsrc=r=48000:cl=stereo"
     filters.append(f"{source},atrim=end_sample={samples},asetpts=PTS-STARTPTS[{label}]")
@@ -139,7 +139,7 @@ def _join(filters, streams, spans, fps, *, video):
 
 
 def primary_tracks(args, filters, clips, fps, *, dimensions=None, background=DEFAULT_CANVAS_BACKGROUND,
-                   use_volume=True, include_audio=True, spans=None):
+                   use_volume=True, include_audio=True, spans=None, denoise=""):
     video, audio = [], []
     has_audio = include_audio and any(clip.media.has_audio for clip in clips)
     spans = montage(clips, fps) if spans is None else spans
@@ -161,7 +161,7 @@ def primary_tracks(args, filters, clips, fps, *, dimensions=None, background=DEF
                                         source_offset))
         if has_audio:
             audio.append(_audio_segment(filters, clip, index if audio_input else None, f"main_a{position}",
-                                        frames, fps, volume, source_offset))
+                                        frames, fps, volume, source_offset, denoise))
     if video:
         _join(filters, video, spans, fps, video=True)
     if audio:

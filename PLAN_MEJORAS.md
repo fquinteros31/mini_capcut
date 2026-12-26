@@ -4,7 +4,7 @@ Revisión del código fuente local del 14 de diciembre de 2026. El código revis
 
 ## Cómo empezar
 
-**A01–A08, B01–B08, C01–C07, D01–D07 y E01–E05 implementadas. Quedan pendientes la evaluación visual en movimiento de D04 y la validación con voz chilena de D05. Siguiente entrega → E06, niveles, normalización y reducción de ruido.**
+**A01–A08, B01–B08, C01–C07, D01–D07 y E01–E06 implementadas. Quedan pendientes la evaluación visual en movimiento de D04 y la validación con voz chilena de D05. Siguiente entrega → E07, atenuar música con voz y recortar silencios.**
 
 **Ajustes solicitados antes de continuar D03.** La biblioteca del proyecto permite quitar un medio en uso con confirmación y Deshacer. Los menús de medios y bloques ofrecen el acceso al recorte de personas y al chroma verde. El menú de la fila de una capa permite quitar esa capa. Una superposición añadida al final se coloca antes para que quede visible. El monitor refresca el montaje al salir del lienzo y al mover el cabezal. La línea de tiempo tiene reproducción y pausa de la edición. El atajo Esc actúa también con la ventana de video en pantalla completa. Estos ajustes amplían C02, C03 y C04 y aprovechan el chroma de D03. D04 conserva las mejoras de calidad del recorte.
 
@@ -397,9 +397,13 @@ Pasaron 94 pruebas dirigidas: cinco nuevas de efectos y movimiento más 25 de pr
 
 Pasaron 90 pruebas dirigidas: tres nuevas de exportación y separación de audio, una de interfaz con Qt sin pantalla al 125 % y FFmpeg local, y las regresiones de audio, revisión de exportación, secuencia PNG, derivados, proyectos, exportación y transferencia de biblioteca. Se verificaron dos tonos por flujo con volumen distinto, render y voz con el flujo seleccionado, WAV por intervalo con volumen, fundido, silencio y cancelación, protección de originales, separación con pista bloqueada y retirada posterior de la parte. Queda pendiente la regresión completa, exponer el selector de flujos en la interfaz y persistir esa elección al reabrir el proyecto.
 
-### [ ] E06 · Niveles, normalización y reducción de ruido
+### [x] E06 · Niveles, normalización y reducción de ruido
 
-En `ui/audio_mixer.py` añadir medidor de pico y avisos de saturación calculados en fragmentos reales. En otra entrega añadir análisis de sonoridad y normalización opcional de mezcla con dos pasadas y valores medidos. Manejar silencio sin valores infinitos. Después incorporar reducción de ruido de intensidad limitada con comparación antes/después. Comprobar disponibilidad de filtros con el FFmpeg elegido. Conservar el audio previo si una función no está disponible. Mantener un orden compartido de efectos, volumen, fundidos, mezcla y limitador. Medir nivel, pico y duración en WAV y MP4. Escuchar también con altavoces o audífonos antes de aprobar calidad.
+**Implementada y verificada el 26 de diciembre de 2026.** `audio_analysis.py` mide pico, RMS, muestras saturadas y sonoridad de fragmentos reales extraídos con `extract_edit_voice`; usa `loudnorm` y `afftdn` solo si el FFmpeg elegido los ofrece. El mezclador muestra el pico y la sonoridad del tramo escuchado, avisa de saturación, permite activar la normalización de mezcla a −16 LUFS con una primera pasada de medición y una segunda de ganancia lineal limitada a −1,5 dBTP, y ofrece reducción de ruido de 0 a 100 % con la casilla **Oír antes de la reducción de ruido**. El silencio se muestra como «Sin señal» sin valores infinitos ni NaN.
+
+La reducción de ruido se aplica a las fuentes antes del volumen y los fundidos, y el orden se comparte entre escucha, WAV y MP4. Si un filtro no está disponible, el audio se conserva sin cambios. El proyecto guarda `normalize_audio` en versión 31 y `noise_reduction` en versión 32, con retorno a la versión mínima al desactivarlos.
+
+Pasaron 85 pruebas dirigidas: cuatro nuevas de análisis, normalización y reducción de ruido; una nueva de interfaz del mezclador; y regresiones de audio, exportación, proyectos, derivados, efectos y mezclador. Se midieron nivel, pico y duración en WAV y MP4 normalizados y con ruido reducido, el silencio sin valores infinitos y la conservación del audio cuando falta un filtro. Queda pendiente la regresión completa, escuchar las muestras con altavoces o audífonos reales y revisar los controles en una ventana física.
 
 ### [ ] E07 · Atenuar música con voz y recortar silencios
 

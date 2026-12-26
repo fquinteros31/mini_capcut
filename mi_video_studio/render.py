@@ -10,6 +10,7 @@ from functools import cached_property
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from .audio_analysis import (MAX_NOISE_REDUCTION, filter_available, measure_loudness, noise_filter)
 from .audio_tracks import AudioClip, audio_items
 from .composition import RETIMED_PREROLL_SECONDS, graph_option, primary_tracks
 from .edit_settings import ASPECTS, DEFAULT_CANVAS_BACKGROUND, EXPORT_EDGES, EXPORT_FRAME_RATES, PREVIEW_EDGE, H264Encoder
@@ -121,6 +122,8 @@ class Edit:
     transform: ClipTransform = ClipTransform()
     canvas_background: str = DEFAULT_CANVAS_BACKGROUND
     speed: float = 1.0
+    normalize_audio: bool = False
+    noise_reduction: int = 0
 
     @cached_property
     def clips(self):
@@ -181,6 +184,8 @@ class Edit:
             raise MediaError("Revisa la altura de los subtítulos.")
         if not isinstance(self.canvas_background, str) or re.fullmatch(r"#[0-9a-fA-F]{6}", self.canvas_background) is None:
             raise MediaError("El color de fondo del lienzo debe usar el formato #RRGGBB.")
+        if type(self.normalize_audio) is not bool or not _integer_in_range(self.noise_reduction, 0, MAX_NOISE_REDUCTION):
+            raise MediaError("Revisa la normalización y la reducción de ruido del audio.")
         edges = (0, *EXPORT_EDGES) if project else (0, PREVIEW_EDGE, *EXPORT_EDGES)
         if type(self.edge) is not int or self.edge not in edges:
             raise MediaError("La resolución del lienzo no es válida.")
@@ -405,7 +410,7 @@ def _visual_layer(args, filters, video, index, layer, dimensions, *, start, span
     return output
 
 
-def _layer_audio(filters, layer, index, span, *, fps, offset):
+def _layer_audio(filters, layer, index, span, *, fps, offset, denoise=""):
     if layer.loop is not None:
         period = cycle_frames(layer.loop, fps) * (48000 // fps)
         first = round(cycle_phase(layer.loop, fps, offset) * 48000) % period
@@ -413,7 +418,7 @@ def _layer_audio(filters, layer, index, span, *, fps, offset):
         trim = f"atrim=start_sample={first}:end_sample={end},asetpts=N/SR/TB"
     else:
         trim = f"atrim=duration={span:.6f}"
-    filters.append(f"[{index}:a:{layer.media.audio_index}]{trim},volume={layer.volume / 100},"
+    filters.append(f"[{index}:a:{layer.media.audio_index}]{trim},{denoise}volume={layer.volume / 100},"
                    f"{_delayed_audio(layer.start)}[overlay_a{index}]")
     return f"overlay_a{index}"
 
@@ -444,7 +449,7 @@ def _audio_fades(sound, span):
     return lead, "".join(filters)
 
 
-def _additional_audio(args, filters, tracks, length, first_input, *, isolated=False, fragment=None):
+def _additional_audio(args, filters, tracks, length, first_input, *, isolated=False, fragment=None, denoise=""):
     audio = []
     first, last = fragment or (0, length)
     audible = ((sound, 100 if isolated else track.volume) for track in tracks if isolated or not track.muted
@@ -465,30 +470,36 @@ def _additional_audio(args, filters, tracks, length, first_input, *, isolated=Fa
         clock = f"+{clock_start:.6f}/TB" if clock_start else ""
         reset = ",asetpts=PTS-STARTPTS" if clock_start else ""
         filters.append(f"[{index}:a:{sound.media.audio_index}]atrim=start={source_start:.6f}:duration={duration:.6f},"
-                       f"asetpts=PTS-STARTPTS{clock},volume={volume / 100}{fades}{reset},"
+                       f"asetpts=PTS-STARTPTS{clock},{denoise}volume={volume / 100}{fades}{reset},"
                        f"{_delayed_audio(max(0, sound.start - first))}[added_audio{index}]")
         audio.append(f"added_audio{index}")
     return audio
 
 
-def _mix_audio(filters, audio, *, limit_single=False):
+def _mix_audio(filters, audio, *, limit_single=False, gain_db=0.0):
+    gain = f"volume={gain_db:.6f}dB," if abs(gain_db) > 1e-9 else ""
     if len(audio) > 1:
         streams = "".join(f"[{name}]" for name in audio)
-        filters.append(f"{streams}amix=inputs={len(audio)}:normalize=0,alimiter=latency=1[mix]")
+        filters.append(f"{streams}amix=inputs={len(audio)}:normalize=0,{gain}alimiter=latency=1[mix]")
         return "mix"
     if audio and limit_single:
-        filters.append(f"[{audio[0]}]alimiter=latency=1[mix]")
+        filters.append(f"[{audio[0]}]{gain}alimiter=latency=1[mix]")
+        return "mix"
+    if audio and gain:
+        filters.append(f"[{audio[0]}]volume={gain_db:.6f}dB[mix]")
         return "mix"
     return audio[0] if audio else None
 
 
-def extract_edit_voice(tools, edit, source, target, cancel, *, fragment=None, stereo=False, processed=False):
+def _extract_edit_voice_impl(tools, edit, source, target, cancel, *, fragment=None, stereo=False,
+                             processed=False, gain_db=0.0):
     """Extrae el audio de una pista o de la mezcla con los tiempos del montaje.
 
     Por defecto una pista aislada se entrega sin volumen ni fundidos para voz. Con
     ``processed=True`` se aplican los ajustes de la fuente elegida.
     """
     edit.validate()
+    denoise = noise_filter(tools, edit.noise_reduction, cancel)
     length = edit.duration
     start, end = fragment if fragment is not None else (0, length)
     if not 0 <= start < end <= length:
@@ -534,7 +545,8 @@ def extract_edit_voice(tools, edit, source, target, cancel, *, fragment=None, st
     args, filters, audio = _ffmpeg(tools), [], []
     index = 0
     if main:
-        primary, index = primary_tracks(args, filters, clips, fps, use_volume=effects, spans=spans)
+        primary, index = primary_tracks(args, filters, clips, fps, use_volume=effects, spans=spans,
+                                        denoise=denoise)
         if primary:
             audio.append(primary)
     window = bounds or (0, length)
@@ -545,10 +557,11 @@ def extract_edit_voice(tools, edit, source, target, cancel, *, fragment=None, st
         for layer, offset, span in _layer_window(layers, *window):
             cycle = cycles.get(_cycle_key(layer, fps, None)) if layer.loop is not None else None
             _layer_input(args, layer, seek=layer.source_start + offset, cycle=cycle, fps=fps, offset=offset, span=span)
-            audio.append(_layer_audio(filters, layer, index, span, fps=fps, offset=offset))
+            audio.append(_layer_audio(filters, layer, index, span, fps=fps, offset=offset, denoise=denoise))
             index += 1
-        audio.extend(_additional_audio(args, filters, tracks, length, index, isolated=not effects, fragment=bounds))
-        stream = _mix_audio(filters, audio, limit_single=contributors > 1)
+        audio.extend(_additional_audio(args, filters, tracks, length, index, isolated=not effects, fragment=bounds,
+                                       denoise=denoise))
+        stream = _mix_audio(filters, audio, limit_single=contributors > 1, gain_db=gain_db)
         if stream is None and fragment is None:
             raise MediaError("La fuente elegida no contiene audio dentro del montaje.")
         ratio = 48000 // rate
@@ -564,6 +577,28 @@ def extract_edit_voice(tools, edit, source, target, cancel, *, fragment=None, st
                        f"atrim=start_sample={skip}:end_sample={skip + samples},asetpts=PTS-STARTPTS[voice]")
         capture([*args, *graph_option(target.with_suffix(".ffgraph"), filters), "-map", "[voice]",
                  "-ac", "2" if stereo else "1", "-ar", str(rate), "-c:a", "pcm_s16le", target], cancel)
+
+
+def normalization_gain(tools, edit, cancel):
+    if not edit.normalize_audio or not filter_available(tools, "loudnorm", cancel):
+        return 0.0
+    plain = replace(edit, normalize_audio=False)
+    with TemporaryDirectory(prefix="mvs-normalizar-") as directory:
+        mixed = Path(directory) / "mezcla.wav"
+        try:
+            _extract_edit_voice_impl(tools, plain, "mix", mixed, cancel, stereo=True)
+        except MediaError as error:
+            if "no contiene audio" in str(error):
+                return 0.0
+            raise
+        return measure_loudness(tools, mixed, cancel).gain_db()
+
+
+def extract_edit_voice(tools, edit, source, target, cancel, *, fragment=None, stereo=False, processed=False):
+    edit.validate()
+    gain_db = normalization_gain(tools, edit, cancel) if source == "mix" and edit.normalize_audio else 0.0
+    return _extract_edit_voice_impl(tools, edit, source, target, cancel, fragment=fragment, stereo=stereo,
+                                    processed=processed, gain_db=gain_db)
 
 
 def preview_bounds(edit, start, end):
@@ -601,16 +636,18 @@ def _preview_spans(edit, first, last):
     return spans, begin - origin
 
 
-def command(tools, edit, target, preview, encoder=H264Encoder.CPU, *, fragment=None, cycles=None):
+def command(tools, edit, target, preview, encoder=H264Encoder.CPU, *, fragment=None, cycles=None,
+            gain_db=0.0, cancel=None):
     width, height = edit.dimensions()
     first, last = fragment or (0, edit.duration)
     length = last - first
     args = _ffmpeg(tools)
     filters = []
+    denoise = noise_filter(tools, edit.noise_reduction, cancel)
     spans, skip = _preview_spans(edit, first, last) if fragment else (None, 0)
     clips = tuple(s.clip for s in spans) if spans else edit.clips
     primary_audio, index = primary_tracks(args, filters, clips, edit.fps, dimensions=(width, height),
-                                         background=edit.canvas_background, spans=spans)
+                                         background=edit.canvas_background, spans=spans, denoise=denoise)
     video = "base"
     if fragment:
         filters.append(f"[base]trim=start_frame={skip}:end_frame={skip + round(length * edit.fps)},"
@@ -631,14 +668,15 @@ def command(tools, edit, target, preview, encoder=H264Encoder.CPU, *, fragment=N
                               seek=layer.source_start + (0 if layer.media.still else offset),
                               cycle=cycle, fps=edit.fps, offset=offset)
         if layer.media.has_audio:
-            audio.append(_layer_audio(filters, layer, index, span, fps=edit.fps, offset=offset))
+            audio.append(_layer_audio(filters, layer, index, span, fps=edit.fps, offset=offset, denoise=denoise))
         index += 1
-    audio.extend(_additional_audio(args, filters, edit.audio_tracks, edit.duration, index, fragment=fragment))
+    audio.extend(_additional_audio(args, filters, edit.audio_tracks, edit.duration, index, fragment=fragment,
+                                   denoise=denoise))
     if edit.cues or edit.titles:
         text = f"settb=AVTB,setpts=PTS+{first:.6f}/TB,ass=edit.ass,setpts=PTS-STARTPTS" if first else "ass=edit.ass"
         filters.append(f"[{video}]{text}[captioned]")
         video = "captioned"
-    stream = _mix_audio(filters, audio)
+    stream = _mix_audio(filters, audio, gain_db=gain_db)
     args.extend([*graph_option(target.with_suffix(".ffgraph"), filters), "-map", f"[{video}]"])
     if stream:
         args.extend(["-map", f"[{stream}]", "-c:a", "aac", "-b:a", "160k"])
@@ -778,13 +816,16 @@ def render_frame(tools, edit, position, cancel, *, separate_text=False, editable
         return data["frame"]
 
 
-def _render_mp4(tools, edit, output, cancel, progress, preview, encoder, fragment=None, *, cycles=None):
+def _render_mp4(tools, edit, output, cancel, progress, preview, encoder, fragment=None, *, cycles=None,
+                normalize_gain=0.0):
     if cancel.is_set():
         raise Cancelled("Exportación cancelada.")
     work = output.parent
     options = {"fragment": fragment} if fragment else {}
     if cycles:
         options["cycles"] = cycles
+    if abs(normalize_gain) > 1e-9:
+        options["gain_db"] = normalize_gain
     cmd = command(tools, edit, output, preview, encoder, **options)
     inputs = cmd.count("-i")
     units = windows_command_units(cmd)
@@ -862,6 +903,7 @@ def export_mp4(tools, edit, destination, cancel, progress, *, preview=False, ove
     encoder = H264Encoder.CPU if preview else H264Encoder(encoder)
     if encoder == H264Encoder.QUICK_SYNC and not quick_sync_available(tools, edit.dimensions(), edit.fps, cancel):
         encoder = H264Encoder.CPU
+    normalize_gain = normalization_gain(tools, edit, cancel) if edit.normalize_audio else 0.0
 
     with TemporaryDirectory(prefix="mvs-render-", dir=target.parent) as temporary:
         work = Path(temporary)
@@ -875,7 +917,8 @@ def export_mp4(tools, edit, destination, cancel, progress, *, preview=False, ove
                                          work, cancel, edit.dimensions())
         options = {"cycles": cycles} if cycles else {}
         try:
-            _render_mp4(tools, edit, output, cancel, progress, preview, encoder, fragment, **options)
+            _render_mp4(tools, edit, output, cancel, progress, preview, encoder, fragment,
+                        normalize_gain=normalize_gain, **options)
         except _RenderFailed:
             if cancel.is_set():
                 raise Cancelled("Exportación cancelada.") from None
@@ -885,7 +928,8 @@ def export_mp4(tools, edit, destination, cancel, progress, *, preview=False, ove
             progress(0)
             if on_encoder is not None:
                 on_encoder(H264Encoder.CPU)
-            _render_mp4(tools, edit, output, cancel, progress, preview, H264Encoder.CPU, **options)
+            _render_mp4(tools, edit, output, cancel, progress, preview, H264Encoder.CPU, fragment,
+                        normalize_gain=normalize_gain, **options)
         if cancel.is_set():
             raise Cancelled("Exportación cancelada.")
         publish_output(output, target, overwrite)

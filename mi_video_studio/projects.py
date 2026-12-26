@@ -20,7 +20,7 @@ from .subtitles import (CAPTION_BOUNCE_DEFAULTS, CAPTION_FADE_DEFAULTS, CAPTION_
 from .titles import DEFAULT_TITLE_DESIGN, Title
 
 FORMAT = "mi-video-studio"
-VERSION = 30
+VERSION = 32
 SUFFIX = ".mvs"
 MAX_MARKER_LABEL = 60
 FADE_PHASE_FIELDS = ("fade_in_phase", "fade_out_phase")
@@ -89,7 +89,11 @@ def save_project(path, project, *, overwrite=False, copied_paths=None, recovery_
         edit.validate(project=True)
     custom_style = edit.style.to_record() if edit and isinstance(edit.style, CaptionStyle) else None
     version = 1
-    if edit and any(layer.animation is not None for layer in edit.overlays):
+    if edit and edit.noise_reduction:
+        version = 32
+    elif edit and edit.normalize_audio:
+        version = 31
+    elif edit and any(layer.animation is not None for layer in edit.overlays):
         version = 30
     elif edit and any(clip.look.effect for clip in edit.clips):
         version = 29
@@ -165,6 +169,10 @@ def save_project(path, project, *, overwrite=False, copied_paths=None, recovery_
         composition["base"] = media_indices[edit.base.path]
         if edit.canvas_background != DEFAULT_CANVAS_BACKGROUND:
             composition["canvas_background"] = edit.canvas_background
+        if edit.normalize_audio:
+            composition["normalize_audio"] = True
+        if edit.noise_reduction:
+            composition["noise_reduction"] = edit.noise_reduction
         if custom_style is not None:
             composition["style"] = custom_style
         if edit.caption_height:
@@ -522,6 +530,15 @@ def _decode_edit(data, media, version):
         settings = value.copy()
         if version < 26 and "canvas_background" in settings:
             raise ValueError("El color de fondo del lienzo requiere la versión 26 del proyecto.")
+        if version < 31 and "normalize_audio" in settings:
+            raise ValueError("La normalización de audio requiere la versión 31 del proyecto.")
+        if version < 32 and "noise_reduction" in settings:
+            raise ValueError("La reducción de ruido requiere la versión 32 del proyecto.")
+        if "normalize_audio" in settings and type(settings["normalize_audio"]) is not bool:
+            raise ValueError("La normalización de audio debe ser verdadera o falsa.")
+        if "noise_reduction" in settings and (type(settings["noise_reduction"]) is not int
+                                              or not 0 <= settings["noise_reduction"] <= 100):
+            raise ValueError("La reducción de ruido debe ser un entero entre 0 y 100.")
         if isinstance(settings.get("style"), dict):
             if version < 23 and CAPTION_WRITING_DEFAULTS.keys() & settings["style"].keys():
                 raise ValueError("La escritura de subtítulos requiere la versión 23.")

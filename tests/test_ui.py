@@ -6521,3 +6521,90 @@ class InterfaceTests(unittest.TestCase):
             finally:
                 discard_and_close(window)
                 app.processEvents()
+
+    def test_audio_mixer_meter_saturation_normalization_and_denoise_comparison(self):
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication
+
+        from mi_video_studio.audio_tracks import AudioClip
+        from mi_video_studio.render import Edit
+        from mi_video_studio.ui.audio_mixer import AudioMixer
+
+        app = QApplication.instance() or QApplication([])
+        tools = Tools.detect()
+        with TemporaryDirectory(prefix="mvs-e06-interfaz-") as directory:
+            root = Path(directory).resolve()
+            base = root / "base.mp4"
+            normal = root / "tono.wav"
+            hot = root / "caliente.wav"
+            silent = root / "silencio.wav"
+            capture([tools.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=blue:s=160x90:d=1",
+                     "-c:v", "libx264", "-pix_fmt", "yuv420p", base])
+            capture([tools.ffmpeg, "-v", "error", "-f", "lavfi", "-i",
+                     "sine=frequency=440:sample_rate=48000:duration=1",
+                     "-af", "aresample=48000,aformat=channel_layouts=stereo", "-c:a", "pcm_s16le", normal])
+            capture([tools.ffmpeg, "-v", "error", "-f", "lavfi", "-i",
+                     "sine=frequency=440:sample_rate=48000:duration=1",
+                     "-af", "volume=20,aresample=48000,aformat=channel_layouts=stereo", "-c:a", "pcm_s16le", hot])
+            capture([tools.ffmpeg, "-v", "error", "-f", "lavfi", "-i",
+                     "anullsrc=channel_layout=stereo:sample_rate=48000:d=1", "-c:a", "pcm_s16le", silent])
+            base_media = tools.probe(base)
+
+            def until(condition, timeout=12):
+                deadline = time.monotonic() + timeout
+                while not condition() and time.monotonic() < deadline:
+                    QTest.qWait(30)
+                self.assertTrue(condition())
+
+            def open_mixer(media_path):
+                edit = Edit(base_media, 0, 1, edge=0, fps=30,
+                            sound=AudioClip(tools.probe(media_path), 0, 1))
+                dialog = AudioMixer(None, tools, edit, 0)
+                dialog.show()
+                dialog.listen.output.setMuted(True)
+                return dialog
+
+            def close_mixer(dialog):
+                dialog.reject()
+                until(lambda: (dialog._meter_future is None or dialog._meter_future.done())
+                      and dialog.listen.jobs.cancel is None)
+                dialog.deleteLater()
+                app.processEvents()
+
+            dialog = open_mixer(normal)
+            try:
+                until(lambda: "dBFS" in dialog.meter_label.text())
+                self.assertIn("LUFS", dialog.meter_label.text())
+                self.assertIn("Sin saturación", dialog.warning_label.text())
+                self.assertNotIn("inf", (dialog.meter_label.text() + dialog.warning_label.text()).lower())
+                self.assertNotIn("nan", (dialog.meter_label.text() + dialog.warning_label.text()).lower())
+                dialog.noise.setValue(60)
+                self.assertEqual(dialog.edit.noise_reduction, 60)
+                self.assertTrue(dialog.denoise_before.isEnabled())
+                dialog.denoise_before.setChecked(True)
+                self.assertEqual(dialog.listen.edit.noise_reduction, 0)
+                self.assertEqual(dialog.edit.noise_reduction, 60)
+                dialog.denoise_before.setChecked(False)
+                self.assertEqual(dialog.listen.edit.noise_reduction, 60)
+                dialog.normalize.setChecked(True)
+                self.assertTrue(dialog.edit.normalize_audio)
+                self.assertTrue(dialog.apply.isEnabled())
+            finally:
+                close_mixer(dialog)
+
+            dialog = open_mixer(hot)
+            try:
+                until(lambda: "Posible saturación" in dialog.warning_label.text())
+                self.assertNotIn("inf", dialog.warning_label.text().lower())
+            finally:
+                close_mixer(dialog)
+
+            dialog = open_mixer(silent)
+            try:
+                until(lambda: "Sin señal" in dialog.meter_label.text())
+                text = (dialog.meter_label.text() + " " + dialog.warning_label.text()).lower()
+                self.assertNotIn("inf", text)
+                self.assertNotIn("nan", text)
+                self.assertIn("Sin saturación", dialog.warning_label.text())
+            finally:
+                close_mixer(dialog)

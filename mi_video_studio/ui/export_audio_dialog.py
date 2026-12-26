@@ -18,14 +18,16 @@ def audio_export_sources(edit):
     if has_primary or has_layers or tracks:
         options.append(("mix", "Mezcla completa",
                         "Incluye el volumen de los clips, los fundidos, los silencios de pista, el audio de las "
-                        "capas, las velocidades y el limitador."))
+                        "capas, las velocidades, la reducción de ruido y el limitador; también aplica la normalización "
+                        "de mezcla cuando está activa."))
     if has_primary:
         options.append((None, "Video principal",
-                        "Incluye el volumen de los clips principales. No incluye capas ni pistas de audio adicionales."))
+                        "Incluye el volumen de los clips principales y la reducción de ruido del montaje cuando está "
+                        "activa. No incluye capas, pistas adicionales ni la normalización de mezcla."))
     for index in tracks:
         track = edit.audio_tracks[index]
-        description = ("Incluye el volumen, el silencio y los fundidos de esta pista. No incluye el video principal "
-                       "ni otras pistas.")
+        description = ("Incluye el volumen, el silencio, los fundidos y la reducción de ruido de esta pista cuando "
+                       "está activa. No incluye el video principal, otras pistas ni la normalización de mezcla.")
         if track.muted or not track.volume:
             description += " La pista está silenciada: el WAV tendrá silencio."
         options.append((index, f"Pista {index + 1} · {audio_track_name(track, index)}", description))
