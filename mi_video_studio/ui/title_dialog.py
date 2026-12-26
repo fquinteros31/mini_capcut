@@ -9,11 +9,12 @@ from ..media import MediaError, protect_sources
 from ..subtitles import format_time, parse_time
 from ..title_templates import PRESETS, load_template, save_template, scale_titles
 from ..titles import TITLE_DESIGNS, Title
+from .brand_templates_dialog import BrandTemplateDialog
 from .dialogs import apply_buttons
 
 
 class TitleDialog(QDialog):
-    def __init__(self, parent, titles, duration, cursor, sources=(), *, selected=None):
+    def __init__(self, parent, titles, duration, cursor, sources=(), *, selected=None, tools=None, edit=None):
         super().__init__(parent)
         self.setWindowTitle("Títulos y precios")
         self.resize(840, 380)
@@ -21,6 +22,9 @@ class TitleDialog(QDialog):
         self.duration = duration
         self.cursor = cursor
         self.sources = sources
+        self.tools = tools
+        self.edit = edit
+        self.brand_logos = []
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("X e Y ubican el centro del texto. El tamaño usa el lado corto del video."))
         row = QHBoxLayout()
@@ -40,7 +44,7 @@ class TitleDialog(QDialog):
         self.template.addItems(tuple(PRESETS))
         templates.addWidget(self.template, 1)
         for label, action in (("Añadir plantilla", self._preset), ("Abrir plantilla…", self._load),
-                              ("Guardar como plantilla…", self._save)):
+                              ("Guardar como plantilla…", self._save), ("Plantilla de marca…", self._brand_template)):
             button = QPushButton(label)
             button.clicked.connect(action)
             templates.addWidget(button)
@@ -120,6 +124,15 @@ class TitleDialog(QDialog):
     def _preset(self):
         for title in scale_titles(PRESETS[self.template.currentText()], self.duration):
             self._insert(title)
+
+    def _brand_template(self):
+        dialog = BrandTemplateDialog(self, self.tools, self.edit, duration=self.duration)
+        if dialog.exec() and dialog.result is not None:
+            for title in dialog.result.titles:
+                self._insert(title)
+            if dialog.result.logo is not None and dialog.profile.logo is not None:
+                self.brand_logos.append((dialog.profile, dialog.result.logo))
+        dialog.deleteLater()
 
     def _load(self):
         path, _ = QFileDialog.getOpenFileName(self, "Abrir plantilla de textos", "", "Plantilla Mi Video Studio (*.mvst)")

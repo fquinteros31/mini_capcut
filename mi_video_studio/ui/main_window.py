@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QAbstractButton, QAbstractItemView, QAbstractSlid
                                QLayout, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
                                QSplitter, QScrollArea, QScrollBar, QSizePolicy, QTextEdit, QVBoxLayout, QWidget)
 
-from .. import APP_NAME
+from .. import APP_NAME, brand_profiles
 from ..ai_runtime import (LANGUAGES, ai_available, install_ai, persist_matte, remove_background,
                           save_transparent, speech_sources, subtitles_from_audio, verify_ai)
 from ..audio_export import export_wav
@@ -2249,16 +2249,47 @@ class MainWindow(QMainWindow):
         edit = self.snapshot_edit()
         item = self.timeline.item_selection
         selected = item[1] if item and item[0] == "title" else None
-        dialog = TitleDialog(self, self.titles, edit.duration, self.timeline.time, self.sources, selected=selected)
-        if dialog.exec() and self.titles != dialog.titles:
-            self.project_menu.record_history()
-            self.titles = dialog.titles
-            index = dialog.table.currentRow()
-            if 0 <= index < len(self.titles):
-                self.timeline.select_item(("title", index))
-            else:
-                self._forget_item("title")
-            self.edit_changed()
+        dialog = TitleDialog(self, self.titles, edit.duration, self.timeline.time, self.sources, selected=selected,
+                             tools=self.tools, edit=edit)
+        if dialog.exec():
+            new_media, new_overlays = [], []
+            try:
+                existing = {entry.data(Qt.ItemDataRole.UserRole).path: entry.data(Qt.ItemDataRole.UserRole)
+                            for entry in self.library.entries()}
+                for profile, placement in dialog.brand_logos:
+                    path = brand_profiles.logo_path(profile)
+                    media = existing.get(path)
+                    if media is None:
+                        if self.tools is None:
+                            raise MediaError("FFmpeg no está disponible para cargar el logo del perfil.")
+                        media = self.tools.probe(path)
+                        new_media.append(media)
+                    new_overlays.append(Overlay(media, 0, edit.duration, scale=placement.scale,
+                                                x=placement.x, y=placement.y, opacity=100))
+                candidate = edit.with_overlays((*edit.overlays, *new_overlays)) if new_overlays else edit
+                candidate = replace(candidate, titles=dialog.titles)
+                candidate.validate()
+            except (MediaError, OSError, ValueError) as error:
+                QMessageBox.warning(self, "Plantilla de marca", str(error))
+                dialog.deleteLater()
+                return
+            titles_changed = self.titles != dialog.titles
+            if titles_changed or new_overlays:
+                self.project_menu.record_history()
+                if new_media:
+                    self._add_media((new_media, []), assign_primary=False)
+                if new_overlays:
+                    self.inspector.set_layers(candidate.overlays,
+                                              min(self.inspector.layer_index, len(candidate.overlays) - 1))
+                if titles_changed:
+                    self.titles = dialog.titles
+                    index = dialog.table.currentRow()
+                    if 0 <= index < len(self.titles):
+                        self.timeline.select_item(("title", index))
+                    else:
+                        self._forget_item("title")
+                self.edit_changed()
+        dialog.deleteLater()
 
     def _ready_for_ai(self, model):
         if ai_available() and model.available():

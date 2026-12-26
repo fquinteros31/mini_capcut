@@ -4,7 +4,7 @@ Revisión del código fuente local del 14 de diciembre de 2026. El código revis
 
 ## Cómo empezar
 
-**A01–A08, B01–B08, C01–C07, D01–D07 y E01–E07 implementadas. Quedan pendientes la evaluación visual en movimiento de D04 y la validación con voz chilena de D05. Siguiente entrega → E08, perfiles de marca y plantillas completas.**
+**A01–A08, B01–B08, C01–C07, D01–D07 y E01–E08 implementadas. Quedan pendientes la evaluación visual en movimiento de D04 y la validación con voz chilena de D05. Siguiente entrega → E09, calidad, tamaño y perfiles de exportación para redes.**
 
 **Ajustes solicitados antes de continuar D03.** La biblioteca del proyecto permite quitar un medio en uso con confirmación y Deshacer. Los menús de medios y bloques ofrecen el acceso al recorte de personas y al chroma verde. El menú de la fila de una capa permite quitar esa capa. Una superposición añadida al final se coloca antes para que quede visible. El monitor refresca el montaje al salir del lienzo y al mover el cabezal. La línea de tiempo tiene reproducción y pausa de la edición. El atajo Esc actúa también con la ventana de video en pantalla completa. Estos ajustes amplían C02, C03 y C04 y aprovechan el chroma de D03. D04 conserva las mejoras de calidad del recorte.
 
@@ -413,11 +413,13 @@ Pasaron 85 pruebas dirigidas: cuatro nuevas de análisis, normalización y reduc
 
 Pasaron 91 pruebas dirigidas: tres nuevas de atenuación y silencios, dos nuevas de interfaz y regresiones de audio, normalización, exportación, proyectos y recorte. Se midieron las frecuencias antes, durante y después de la voz, la ausencia de duplicación y el desplazamiento de subtítulos y marcadores. Queda pendiente la regresión completa, escuchar con altavoces o audífonos reales, revisar los controles en una ventana física y probar medios largos o con varias pistas.
 
-### [ ] E08 · Perfiles de marca y plantillas completas
+### [x] E08 · Perfiles de marca y plantillas completas
 
-Crear `brand_profiles.py` con JSON local versionado para nombre, paleta, tipografía, logo gestionado y estilo. Guardar con publicación atómica. Reutilizar `title_templates.PRESETS`, `ui/title_dialog.py`, `CaptionStyle` y capas de imagen. Al aplicar, copiar valores efectivos al montaje y conservar referencias persistentes de medios. Editar o quitar un perfil no altera proyectos anteriores.
+**Implementada y verificada el 26 de diciembre de 2026.** `brand_profiles.py` guarda perfiles locales versionados en `.brand` con identificador, nombre, paleta de cinco colores, tipografía, estilo de título y logo gestionado por SHA-256 en `.brand/assets`. La publicación usa un temporal hermano y `publish_output`; editar o quitar un perfil no borra sus recursos ni altera los proyectos que ya los referencian.
 
-Primera plantilla, producto + precio + llamada a la acción + logo. Permitir editar campos y ver una muestra antes de insertar. Después agregar descuento, venta, meme, informativo y Reel. Usar coordenadas proporcionales, zonas de referencia y el mismo render. Incorporar formas y distintivos sencillos sin depender de recursos externos. Probar dos negocios, logo ausente, fuentes distintas, 9:16 y 16:9, copia transportable y Deshacer.
+`brand_templates.py` ofrece seis plantillas con campos editables y coordenadas proporcionales: producto con precio y llamada a la acción, descuento con distintivo, venta, meme, informativo y Reel. Reutiliza los prototipos y estilos de `title_templates.PRESETS` y los diseños de `TITLE_DESIGNS` y los títulos existentes, incluidas formas y distintivos como **Etiqueta turquesa** y **Contorno grueso**, sin recursos externos. El diálogo de marca permite crear, editar y quitar perfiles, editar campos y ver una muestra con el mismo `render_frame` antes de insertar. **Títulos y precios… → Plantilla de marca…** inserta los textos y, si existe logo, lo añade como capa de imagen persistente al proyecto; MainWindow registra textos, medio y capa en un solo paso de historial.
+
+Pasaron 38 pruebas dirigidas: tres nuevas de perfiles, plantillas, render en 9:16 y 16:9, copia transportable y conservación al quitar perfiles; dos nuevas de interfaz; y regresiones de plantillas, copia de proyectos, proyectos y títulos. Queda pendiente la regresión completa, probar logos reales con transparencia y tamaños grandes, fuentes instaladas en otro Windows y revisar los controles en una ventana física.
 
 ### [ ] E09 · Calidad, tamaño y perfiles de exportación para redes
 

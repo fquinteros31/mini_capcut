@@ -6740,3 +6740,152 @@ class InterfaceTests(unittest.TestCase):
             finally:
                 discard_and_close(window)
                 app.processEvents()
+
+    def test_brand_profile_editor_and_template_dialog_preview(self):
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication, QDialog
+
+        from mi_video_studio import brand_profiles
+        from mi_video_studio.brand_templates import BRAND_TEMPLATES
+        from mi_video_studio.render import Edit
+        from mi_video_studio.ui.brand_templates_dialog import BrandProfileEditDialog, BrandTemplateDialog
+
+        app = QApplication.instance() or QApplication([])
+        tools = Tools.detect()
+        with TemporaryDirectory(prefix="mvs-e08-interfaz-") as directory:
+            root = Path(directory).resolve()
+            brand = root / ".brand"
+            base, logo = root / "base.mp4", root / "logo.png"
+            capture([tools.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=blue:s=160x90:r=30:d=2",
+                     "-c:v", "libx264", "-pix_fmt", "yuv420p", base])
+            capture([tools.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=lime:s=32x32",
+                     "-frames:v", "1", logo])
+            with patch.object(brand_profiles, "brand_root", return_value=brand):
+                editor = BrandProfileEditDialog(None)
+                editor.name.setText("Café Uno")
+                editor.set_color("primary", "#123456")
+                editor.style.setCurrentText("Editorial")
+                self.assertEqual(editor.font.text(), "Georgia")
+                editor.logo_source = logo
+                editor.accept()
+                self.assertIsNotNone(editor.profile)
+                self.assertEqual((editor.profile.name, editor.profile.font, editor.profile.palette.primary),
+                                 ("Café Uno", "Georgia", "#123456"))
+                self.assertIsNotNone(editor.profile.logo)
+                editor.deleteLater()
+                app.processEvents()
+                profiles = brand_profiles.list_profiles()
+                self.assertEqual(len(profiles), 1)
+                second = brand_profiles.new_profile("Estudio Dos", style="Clásico")
+                brand_profiles.save_profile(second)
+                edit = Edit(tools.probe(base), 0, 2, edge=360, fps=30)
+                dialog = BrandTemplateDialog(None, tools, edit, duration=2)
+                dialog.show()
+                try:
+                    self.assertEqual(dialog.profile_choice.count(), 2)
+                    self.assertEqual(dialog.template_choice.count(), len(BRAND_TEMPLATES))
+                    dialog.profile_choice.setCurrentIndex(
+                        dialog.profile_choice.findData(editor.profile.identifier))
+                    dialog.template_choice.setCurrentIndex(dialog.template_choice.findData("producto"))
+                    self.assertEqual(dialog.result.titles[0].text, "Producto")
+                    dialog.fields["product"].setText("Café molido")
+                    self.assertEqual(dialog.result.titles[0].text, "Café molido")
+                    self.assertIsNotNone(dialog.preview_edit)
+                    self.assertTrue(any(layer.media.path == brand_profiles.logo_path(editor.profile)
+                                        for layer in dialog.preview_edit.overlays))
+                    self.assertIn("logo gestionado", dialog.summary.text())
+                    dialog.template_choice.setCurrentIndex(dialog.template_choice.findData("descuento"))
+                    self.assertIn("discount", dialog.fields)
+                    self.assertIn("Etiqueta turquesa", [title.design for title in dialog.result.titles])
+                    dialog.template_choice.setCurrentIndex(dialog.template_choice.findData("producto"))
+                    self.assertEqual(dialog.fields["product"].text(), "Café molido")
+                    dialog.profile_choice.setCurrentIndex(dialog.profile_choice.findData(second.identifier))
+                    self.assertIsNone(dialog.result.logo)
+                    self.assertIn("sin logo", dialog.summary.text())
+                    self.assertTrue(dialog.confirm.isEnabled())
+                finally:
+                    dialog.reject()
+                    deadline = time.monotonic() + 8
+                    while (dialog.preview is not None and dialog.preview.jobs.cancel is not None
+                           and time.monotonic() < deadline):
+                        QTest.qWait(20)
+                    dialog.deleteLater()
+                    app.processEvents()
+
+    def test_brand_template_inserts_titles_and_logo_atomically_with_undo(self):
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication, QDialog
+
+        from mi_video_studio import brand_profiles
+        from mi_video_studio.brand_templates import build_brand_template
+        from mi_video_studio.projects import Project
+        from mi_video_studio.render import Edit
+        from mi_video_studio.ui.brand_templates_dialog import BrandTemplateDialog
+        from mi_video_studio.ui.main_window import MainWindow
+        from mi_video_studio.ui.title_dialog import TitleDialog
+
+        app = QApplication.instance() or QApplication([])
+        tools = Tools.detect()
+        with TemporaryDirectory(prefix="mvs-e08-insertar-") as directory:
+            root = Path(directory).resolve()
+            brand = root / ".brand"
+            base, logo = root / "base.mp4", root / "logo.png"
+            capture([tools.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=blue:s=160x90:r=30:d=2",
+                     "-c:v", "libx264", "-pix_fmt", "yuv420p", base])
+            capture([tools.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=lime:s=32x32",
+                     "-frames:v", "1", logo])
+            with patch.object(brand_profiles, "brand_root", return_value=brand):
+                profile = brand_profiles.new_profile("Marca Prueba", logo=brand_profiles.store_logo(logo))
+                brand_profiles.save_profile(profile)
+                result = build_brand_template("producto", profile,
+                                              {"product": "Café", "price": "$1.000", "action": "Pide ya"}, 2.0)
+                source_media = tools.probe(base)
+                edit = Edit(source_media, 0, 2, edge=0, fps=30)
+                title_dialog = TitleDialog(None, (), 2, 0, tools=tools, edit=edit)
+
+                def fake_brand_exec(dialog):
+                    dialog.result, dialog.profile = result, profile
+                    dialog.done(QDialog.DialogCode.Accepted)
+                    return QDialog.DialogCode.Accepted
+
+                with patch.object(BrandTemplateDialog, "exec", fake_brand_exec):
+                    title_dialog._brand_template()
+                self.assertEqual([title_dialog.table.item(row, 0).text()
+                                  for row in range(title_dialog.table.rowCount())],
+                                 [title.text for title in result.titles])
+                title_dialog.accept()
+                self.assertEqual([title.text for title in title_dialog.titles],
+                                 [title.text for title in result.titles])
+                self.assertEqual(len(title_dialog.brand_logos), 1)
+                title_dialog.deleteLater()
+
+                window = MainWindow()
+                window.project_menu.checkpoints = root / "recovery"
+                window.project_menu.checkpoint = root / "recovery" / "check.mvs"
+                window.show()
+
+                def fake_title_exec(dialog):
+                    dialog.titles = result.titles
+                    dialog.brand_logos = [(profile, result.logo)]
+                    dialog.table.setCurrentCell(0, 0)
+                    return QDialog.DialogCode.Accepted
+
+                try:
+                    window.restore_project(Project((source_media,), edit))
+                    with patch.object(TitleDialog, "exec", fake_title_exec):
+                        window.edit_titles()
+                    changed = window.project_snapshot()
+                    self.assertEqual(changed.edit.titles, result.titles)
+                    self.assertIsNotNone(changed.edit.overlay)
+                    self.assertEqual(changed.edit.overlay.media.path, brand_profiles.logo_path(profile).resolve())
+                    self.assertIn(changed.edit.overlay.media.path, [item.path for item in changed.media])
+                    window.project_menu.undo()
+                    self.assertEqual(window.snapshot_edit().titles, ())
+                    self.assertIsNone(window.snapshot_edit().overlay)
+                    window.project_menu.redo()
+                    self.assertEqual(window.snapshot_edit().titles, result.titles)
+                    self.assertIsNotNone(window.snapshot_edit().overlay)
+                finally:
+                    discard_and_close(window)
+                    QTest.qWait(50)
+                    app.processEvents()
