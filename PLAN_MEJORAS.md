@@ -4,7 +4,7 @@ Revisión del código fuente local del 14 de diciembre de 2026. El código revis
 
 ## Cómo empezar
 
-**A01–A08, B01–B08, C01–C07, D01–D07, E01–E10 y F01–F04 implementadas. Quedan pendientes la evaluación visual en movimiento de D04 y la validación con voz chilena de D05. Siguiente entrega → F05, diagnóstico y soporte desde el editor.**
+**A01–A08, B01–B08, C01–C07, D01–D07, E01–E10 y F01–F05 implementadas. Quedan pendientes la evaluación visual en movimiento de D04 y la validación con voz chilena de D05. Siguiente entrega → F06, traslado sin internet y actualizaciones controladas.**
 
 **Ajustes solicitados antes de continuar D03.** La biblioteca del proyecto permite quitar un medio en uso con confirmación y Deshacer. Los menús de medios y bloques ofrecen el acceso al recorte de personas y al chroma verde. El menú de la fila de una capa permite quitar esa capa. Una superposición añadida al final se coloca antes para que quede visible. El monitor refresca el montaje al salir del lienzo y al mover el cabezal. La línea de tiempo tiene reproducción y pausa de la edición. El atajo Esc actúa también con la ventana de video en pantalla completa. Estos ajustes amplían C02, C03 y C04 y aprovechan el chroma de D03. D04 conserva las mejoras de calidad del recorte.
 
@@ -474,11 +474,13 @@ La liberación solo admite temporales de sesión inactivos con marca, modelos lo
 
 Pasaron 10 pruebas dirigidas: cuatro nuevas de inventario, protección, enlaces y uniones, sesión activa y cancelación parcial; una nueva de interfaz con confirmación, selección independiente y resultado parcial; y regresiones de limpieza de sesiones, aislamiento Qt, lotes y resumen de exportación. Se comprobó una unión real hacia una carpeta centinela externa sin tocarla. Se retiraron los temporales de cada ejecución. Quedan pendientes la regresión completa, probar dos procesos reales y volúmenes grandes en Windows limpio, y revisar los controles en una ventana física.
 
-### [ ] F05 · Diagnóstico y soporte desde el editor
+### [x] F05 · Diagnóstico y soporte desde el editor
 
-Crear `diagnostics.py` y `ui/diagnostics_dialog.py`. Usar `Tools.verify`, `verify_ai`, `check_model`, una prueba de codificación de CPU y `quick_sync_available`. Mostrar sistema, versiones, espacio, memoria si se puede obtener sin dependencias, codificador probado, errores recientes y acciones de reparación. Ofrecer prueba ampliada de voz, alineación, fondo y exportación solo con muestras disponibles y autorizadas. Si no hay muestra indicar «Sin probar».
+**Implementada el 26 de diciembre de 2026.** `diagnostics.py` reúne el informe local con sistema, versiones, espacio, memoria sin dependencias, FFmpeg/FFprobe con `Tools.verify`, prueba real de codificación CPU, `quick_sync_available`, `verify_ai`, `check_model` para los cinco modelos, errores recientes saneados y acciones de reparación. La prueba ampliada de voz, alineación, fondo y exportación solo se ejecuta con muestras existentes autorizadas; con audio solo de voz prepara un video temporal. Sin muestra o sin FFmpeg, cada comprobación indica «Sin probar». El informe se sanea para ocultar rutas personales y no incluye transcripciones ni instrucciones.
 
-Configurar registro local rotativo para arranque y trabajos, con fase, duración, resultado y detalle acotado. Evitar contenido de transcripciones, instrucciones y rutas personales en informes compartibles. Permitir previsualizar, copiar o guardar el informe sin enviarlo automáticamente. Probar configuración dañada, carpeta sin escritura, FFmpeg sin ASS, modelo ausente y diagnóstico cancelado. Restablecer preferencias solo con respaldo y confirmación.
+`ui/diagnostics_dialog.py` abre desde **Más → Diagnóstico y soporte…**, ejecuta en segundo plano con progreso y cancelación, permite elegir o quitar muestras autorizadas, previsualiza el informe, lo copia al portapapeles o lo guarda como texto sin envío automático y ofrece restablecer preferencias con confirmación y respaldo verificado previo. `__main__` configura un registro local rotativo para arranque y cierre; `Jobs` registra cada trabajo con fase, duración, resultado y detalle acotado sin guardar resultados ni contenidos privados.
+
+Pasaron 15 pruebas dirigidas: siete nuevas de dominio (incluido chequeo real de codificación CPU con FFmpeg local), tres nuevas de interfaz (informe, muestras, copia, guardado, cancelación, respaldo y confirmación) y cinco regresiones de trabajos, espacio y tres de arranque. Se cubrieron configuración dañada, carpeta sin escritura, FFmpeg sin ASS, modelo ausente, rotación, saneo de rutas y diagnóstico cancelado. Se retiraron los temporales de cada ejecución. Quedan pendientes la regresión completa, revisar el diálogo en una ventana física y probar el registro en un Windows limpio.
 
 ### [ ] F06 · Traslado sin internet y actualizaciones controladas
 

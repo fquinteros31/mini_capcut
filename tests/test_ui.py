@@ -2129,7 +2129,8 @@ class InterfaceTests(QtWindowTestCase):
                 self.assertFalse(window.project_menu.dirty)
                 self.assertEqual([path.read_bytes() for path in (source, photo, audio)], original_bytes)
                 with patch.object(QMessageBox, "information") as help_dialog:
-                    window.header_row.menu.actions()[-1].trigger()
+                    next(action for action in window.header_row.menu.actions()
+                         if action.text().startswith("Atajos de teclado")).trigger()
                     self.assertIn("Ctrl+→  Corte siguiente", help_dialog.call_args.args[2])
             finally:
                 window.preview.video.setFullScreen(False)
@@ -6436,6 +6437,183 @@ class InterfaceTests(QtWindowTestCase):
             finally:
                 dialog.reject()
                 app.processEvents()
+
+    def test_diagnostics_dialog_preview_copy_save_samples_and_preferences_reset(self):
+        from PySide6.QtCore import QSettings
+        from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
+        from mi_video_studio.diagnostics import DiagnosticCheck, DiagnosticReport, DiagnosticSamples
+        from mi_video_studio.ui.diagnostics_dialog import DiagnosticsDialog
+
+        app = QApplication.instance() or QApplication([])
+        with TemporaryDirectory(prefix="mvs-diagnostico-interfaz-") as directory:
+            root = Path(directory).resolve()
+            settings_path = root / "perfil" / ".components" / "settings.ini"
+            settings_path.parent.mkdir(parents=True)
+            damaged = b"[General]\nrota=1\n[sin cerrar"
+            settings_path.write_bytes(damaged)
+            settings = QSettings(str(settings_path), QSettings.Format.IniFormat)
+            report = DiagnosticReport(
+                "2026-12-26T12:00:00", (("Sistema operativo", "Windows 11"), ("Memoria", "8,0 GiB"),
+                                         ("Espacio en disco", "20,0 GiB libres")),
+                "Registro local activo.",
+                (DiagnosticCheck("FFmpeg y FFprobe", "warn", "Falta el filtro ASS."),
+                 DiagnosticCheck("Prueba de voz", "untested", "Sin probar: no hay muestra de voz autorizada.")),
+                ("Error reciente <ruta>",), ("Abre Componentes y dependencias.",))
+
+            def run(tools, *, cancel=None, progress=None, samples=None):
+                progress(100)
+                return report
+
+            with patch("mi_video_studio.ui.diagnostics_dialog.diagnostics.run_diagnostics",
+                       side_effect=run) as executed:
+                dialog = DiagnosticsDialog(None, None, settings)
+                dialog.show()
+                wait_until(lambda: executed.call_count == 1 and dialog.jobs.cancel is None
+                           and dialog.report is not None, timeout=10)
+                try:
+                    first = executed.call_args.kwargs["samples"]
+                    self.assertEqual((first.speech, first.background, first.export), (None, None, None))
+                    self.assertEqual(dialog.preview.toPlainText(), report.as_text())
+                    self.assertIn("Falta el filtro ASS.", dialog.preview.toPlainText())
+                    self.assertIn("Sin probar", dialog.preview.toPlainText())
+                    self.assertIn("Correctos: 0", dialog.status.text())
+                    self.assertTrue(dialog.copy_button.isEnabled() and dialog.save_button.isEnabled())
+                    self.assertTrue(dialog.reset_button.isEnabled())
+
+                    voice = root / "voz.mp4"
+                    voice.write_bytes(b"muestra")
+                    with patch.object(QFileDialog, "getOpenFileName", return_value=(str(voice), "")):
+                        dialog.sample_choose["speech"].click()
+                    self.assertEqual(dialog.sample_edits["speech"].text(), str(voice.resolve()))
+                    self.assertIn("Muestra autorizada", dialog.status.text())
+                    dialog.run_button.click()
+                    wait_until(lambda: executed.call_count == 2 and dialog.jobs.cancel is None, timeout=10)
+                    selected = executed.call_args.kwargs["samples"]
+                    self.assertEqual(selected.speech, voice.resolve())
+                    self.assertIsNone(selected.background)
+                    self.assertIsNone(selected.export)
+                    self.assertNotIn(voice.name, dialog.preview.toPlainText())
+
+                    dialog.copy_button.click()
+                    self.assertEqual(QApplication.clipboard().text(), report.as_text())
+                    self.assertIn("copiado", dialog.status.text())
+
+                    target = root / "diagnostico.txt"
+                    with patch.object(QFileDialog, "getSaveFileName", return_value=(str(target), "")):
+                        dialog.save_button.click()
+                    self.assertEqual(target.read_text(encoding="utf-8"), report.as_text())
+                    self.assertIn("guardado", dialog.status.text())
+
+                    resets = []
+                    dialog.preferences_reset.connect(lambda path, backup: resets.append((path, backup)))
+                    backups = root / "perfil" / ".cache" / "preferences-backups"
+                    with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel) as ask:
+                        dialog.reset_button.click()
+                    self.assertIn("copia de seguridad", ask.call_args.args[2])
+                    self.assertEqual(settings_path.read_bytes(), damaged)
+                    self.assertFalse(backups.exists())
+
+                    with (patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes),
+                          patch.object(QMessageBox, "information") as done):
+                        dialog.reset_button.click()
+                    self.assertEqual(settings_path.read_bytes(), b"")
+                    self.assertEqual(settings.allKeys(), [])
+                    self.assertEqual(len(resets), 1)
+                    backup = Path(resets[0][1])
+                    self.assertEqual(resets[0][0], str(settings_path))
+                    self.assertEqual(backup.parent, backups)
+                    self.assertEqual(backup.read_bytes(), damaged)
+                    self.assertIn(str(backup), done.call_args.args[2])
+                    self.assertTrue(dialog.reset_button.isEnabled())
+                finally:
+                    dialog.reject()
+                    app.processEvents()
+
+    def test_diagnostics_dialog_cancellation_and_jobs_logging(self):
+        import json
+        from PySide6.QtWidgets import QApplication
+        from mi_video_studio import diagnostics
+        from mi_video_studio.media import Cancelled, MediaError
+        from mi_video_studio.ui.diagnostics_dialog import DiagnosticsDialog
+        from mi_video_studio.ui.jobs import Jobs
+
+        app = QApplication.instance() or QApplication([])
+        started = Event()
+
+        def slow(tools, *, cancel=None, progress=None, samples=None):
+            started.set()
+            while not cancel.is_set():
+                time.sleep(0.01)
+            raise Cancelled("Diagnóstico cancelado.")
+
+        with patch("mi_video_studio.ui.diagnostics_dialog.diagnostics.run_diagnostics", side_effect=slow):
+            dialog = DiagnosticsDialog(None, None)
+            dialog.show()
+            try:
+                self.assertTrue(started.wait(2))
+                wait_until(lambda: dialog.cancel_button.isVisible(), timeout=5)
+                dialog.cancel_button.click()
+                wait_until(lambda: dialog.jobs.cancel is None, timeout=5)
+                self.assertEqual(dialog.status.text(), "Diagnóstico cancelado.")
+                self.assertTrue(dialog.run_button.isEnabled())
+                self.assertEqual(dialog.preview.toPlainText(), "")
+            finally:
+                dialog.reject()
+                app.processEvents()
+
+        diagnostics.close_logging()
+        self.addCleanup(diagnostics.close_logging)
+        with TemporaryDirectory(prefix="mvs-registro-trabajos-") as directory:
+            root = Path(directory).resolve()
+            target = diagnostics.configure_logging(root / "logs", max_bytes=100_000, backup_count=2)
+            try:
+                jobs = Jobs(None)
+                completed = []
+                jobs.finished.connect(lambda result, error: completed.append((result, error)))
+                jobs.start(lambda cancel, progress: {"transcripcion": "contenido privado",
+                                                     "instruccion": "no registrar"}, phase="Prueba correcta")
+                wait_until(lambda: len(completed) == 1, timeout=5)
+                jobs.start(lambda cancel, progress: (_ for _ in ()).throw(
+                    MediaError("Falló C:\\Users\\Ana\\privado.txt " + "x" * 400)), phase="Fallo")
+                wait_until(lambda: len(completed) == 2, timeout=5)
+                jobs.start(lambda cancel, progress: (_ for _ in ()).throw(Cancelled("Cancelado por prueba")),
+                           phase="Cancelación")
+                wait_until(lambda: len(completed) == 3, timeout=5)
+            finally:
+                diagnostics.close_logging()
+            text = target.read_text(encoding="utf-8")
+            events = [json.loads(line) for line in text.splitlines() if line.strip()]
+            self.assertEqual([event["phase"] for event in events[:3]], ["Prueba correcta", "Fallo", "Cancelación"])
+            self.assertEqual([event["result"] for event in events[:3]], ["ok", "error", "cancelado"])
+            self.assertTrue(all(event["duration_s"] >= 0 for event in events[:3]))
+            self.assertTrue(all(len(event["detail"]) <= diagnostics.MAX_DETAIL for event in events[:3]))
+            self.assertNotIn("contenido privado", text)
+            self.assertNotIn("no registrar", text)
+            self.assertNotIn("C:\\Users\\Ana", text)
+            self.assertIn("<ruta>", text)
+
+    def test_diagnostics_menu_action_opens_support_dialog(self):
+        from PySide6.QtWidgets import QApplication
+        from mi_video_studio.ui.main_window import MainWindow
+
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow()
+        window.show()
+        try:
+            labels = [action.text() for action in window.header_row.menu.actions()]
+            self.assertIn("Espacio y mantenimiento…", labels)
+            self.assertIn("Diagnóstico y soporte…", labels)
+            action = next(item for item in window.header_row.menu.actions()
+                          if item.text() == "Diagnóstico y soporte…")
+            self.assertTrue(action.isEnabled())
+            with patch("mi_video_studio.ui.diagnostics_dialog.DiagnosticsDialog") as dialog_type:
+                dialog_type.return_value.exec.return_value = 0
+                action.trigger()
+            dialog_type.assert_called_once_with(window, window.tools, window.settings)
+            dialog_type.return_value.preferences_reset.connect.assert_called_once()
+        finally:
+            discard_and_close(window)
+            app.processEvents()
 
     def test_component_repair_replaces_selection_and_keeps_independent_reports(self):
         from PySide6.QtCore import QSettings, QTimer

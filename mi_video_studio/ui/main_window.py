@@ -147,6 +147,8 @@ class MainWindow(QMainWindow):
         self.header_row.menu.addAction("Atajos de teclado…", self._show_shortcut_help)
         self.storage_action = self.header_row.menu.addAction("Espacio y mantenimiento…",
                                                              self.open_storage_maintenance)
+        self.diagnostics_action = self.header_row.menu.addAction("Diagnóstico y soporte…",
+                                                                 self.open_diagnostics)
         header.addWidget(self.header_row)
         main.addWidget(top)
         self.workspace_split = QSplitter(Qt.Orientation.Vertical)
@@ -461,6 +463,7 @@ class MainWindow(QMainWindow):
         self.components_button.setEnabled(not busy)
         self.assistant_button.setEnabled(not busy)
         self.storage_action.setEnabled(not busy)
+        self.diagnostics_action.setEnabled(not busy)
         self.project_menu.setEnabled(not busy)
         if self.timeline.can_edit != (not busy):
             self.timeline.can_edit = not busy
@@ -2680,6 +2683,26 @@ class MainWindow(QMainWindow):
         dialog.exec()
         dialog.deleteLater()
 
+    def open_diagnostics(self):
+        if self.jobs.cancel is not None:
+            return
+        from .diagnostics_dialog import DiagnosticsDialog
+
+        tools = self._detect_tools()
+        if tools != self.tools:
+            self.tools = tools
+            self._controls()
+        dialog = DiagnosticsDialog(self, self.tools, self.settings)
+        dialog.preferences_reset.connect(self._preferences_reset)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def _preferences_reset(self, settings_path, backup):
+        self.settings = QSettings(settings_path, QSettings.Format.IniFormat)
+        self.settings.sync()
+        self._controls()
+        self.statusBar().showMessage(f"Preferencias restablecidas. Respaldo: {Path(backup).name}", 8000)
+
     def open_batch_export(self):
         if self.tools is None or self.jobs.cancel is not None:
             return
@@ -2785,7 +2808,7 @@ class MainWindow(QMainWindow):
     def run_job(self, label, action, on_success, *, on_error=None, on_discard=None):
         if self.close_pending or self.close_waiting_for_job or self.jobs.cancel is not None:
             return False
-        if not self.jobs.start(action):
+        if not self.jobs.start(action, phase=label):
             return False
         self.quick_preview.cancel()
         self.job_callbacks = self.document_revision, on_success, on_error, on_discard

@@ -29,6 +29,7 @@ class QtWindowTestCase(unittest.TestCase):
             patch("mi_video_studio.ui.project_menu.components_root", return_value=self.qt_components),
             patch("mi_video_studio.ui.project_menu.background_cache", return_value=self.qt_backgrounds),
             patch("mi_video_studio.component_catalog.components_root", return_value=self.qt_components),
+            patch("mi_video_studio.diagnostics.components_root", return_value=self.qt_components),
             patch("mi_video_studio.storage_maintenance.components_root", return_value=self.qt_components),
             patch("mi_video_studio.storage_maintenance.default_temp_root", return_value=root / "temp"),
             patch("mi_video_studio.models.components_root", return_value=self.qt_components),

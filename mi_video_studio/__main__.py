@@ -1,4 +1,5 @@
 import sys
+from time import monotonic
 
 from . import APP_NAME
 
@@ -20,27 +21,46 @@ def startup(window):
 
 
 def main():
+    from .diagnostics import close_logging, configure_logging, record_event
+
+    started = monotonic()
+    configure_logging()
+
+    def failed(error):
+        record_event("arranque", monotonic() - started, "error", f"{type(error).__name__}: {error}")
+        close_logging()
+
     try:
-        from PySide6.QtCore import QTimer
-        from PySide6.QtWidgets import QApplication
-    except ModuleNotFoundError as error:
-        if error.name == "PySide6":
-            raise SystemExit("Falta PySide6. Instala requirements.txt en el entorno del proyecto.") from error
+        try:
+            from PySide6.QtCore import QTimer
+            from PySide6.QtWidgets import QApplication
+        except ModuleNotFoundError as error:
+            if error.name == "PySide6":
+                failed(error)
+                raise SystemExit("Falta PySide6. Instala requirements.txt en el entorno del proyecto.") from error
+            raise
+        from .ui.main_window import MainWindow
+        from .ui.theme import STYLESHEET
+
+        app = QApplication(sys.argv)
+        app.setApplicationName(APP_NAME)
+        app.setStyle("Fusion")
+        app.setStyleSheet(STYLESHEET)
+        window = MainWindow()
+        if not startup(window):
+            record_event("arranque", monotonic() - started, "cancelado",
+                         "Preparación inicial cancelada por el usuario.")
+            close_logging()
+            return 0
+        window.show()
+        QTimer.singleShot(0, window.project_menu.offer_recovery)
+        record_event("arranque", monotonic() - started, "ok", "Ventana principal lista.")
+        app.aboutToQuit.connect(
+            lambda: (record_event("cierre", monotonic() - started, "ok"), close_logging()))
+        return app.exec()
+    except Exception as error:
+        failed(error)
         raise
-
-    from .ui.main_window import MainWindow
-    from .ui.theme import STYLESHEET
-
-    app = QApplication(sys.argv)
-    app.setApplicationName(APP_NAME)
-    app.setStyle("Fusion")
-    app.setStyleSheet(STYLESHEET)
-    window = MainWindow()
-    if not startup(window):
-        return 0
-    window.show()
-    QTimer.singleShot(0, window.project_menu.offer_recovery)
-    return app.exec()
 
 
 if __name__ == "__main__":

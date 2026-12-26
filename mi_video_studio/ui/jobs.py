@@ -2,9 +2,11 @@
 
 import logging
 from threading import Event, Thread
+from time import monotonic
 
 from PySide6.QtCore import QObject, Qt, Signal, Slot
 
+from .. import diagnostics
 from ..media import Cancelled
 
 
@@ -28,28 +30,39 @@ class Jobs(QObject):
     def cancel(self):
         return self._cancel
 
-    def start(self, action):
+    def start(self, action, *, phase=None):
         if self.cancel is not None:
             return False
         self._cancel = Event()
         try:
-            Thread(target=self._run, args=(action, self.cancel), daemon=True).start()
+            Thread(target=self._run, args=(action, self.cancel, phase or "trabajo"), daemon=True).start()
         except RuntimeError as error:
+            self._log(phase or "trabajo", monotonic(), "error", str(error))
             self._completed.emit(self.cancel, None, error)
         return True
 
     def report_status(self, cancel, message):
         self._status.emit(cancel, message)
 
-    def _run(self, action, cancel):
+    @staticmethod
+    def _log(phase, started, result, detail=""):
+        try:
+            diagnostics.record_event(phase, monotonic() - started, result, detail)
+        except Exception:
+            logging.getLogger(__name__).debug("No se pudo registrar el trabajo", exc_info=True)
+
+    def _run(self, action, cancel, phase="trabajo"):
+        started = monotonic()
         try:
             result = action(cancel, lambda value: self._progress.emit(cancel, value))
         except Cancelled as error:
+            self._log(phase, started, "cancelado", str(error))
             self._completed.emit(cancel, None, error)
         except Exception as error:
-            logging.exception("Error en el trabajo de edición")
+            self._log(phase, started, "error", f"{type(error).__name__}: {error}")
             self._completed.emit(cancel, None, error)
         else:
+            self._log(phase, started, "ok")
             self._completed.emit(cancel, result, None)
 
     @Slot(object, int)

@@ -28,6 +28,8 @@ Para las funciones de IA, prepara el entorno y descarga **Whisper Small** para t
 
 En **Más → Espacio y mantenimiento…** puedes revisar el inventario local por categoría, ruta, tamaño, última modificación y motivo de protección. Liberar espacio solo afecta elementos regenerables seleccionados; protege proyectos, medios derivados, fondos referenciables, recuperaciones, biblioteca y modelos compartidos. Los modelos locales requieren selección independiente y muestran el coste de reinstalación.
 
+En **Más → Diagnóstico y soporte…** puedes revisar sistema, versiones, espacio, memoria, FFmpeg, Quick Sync, motor de IA y modelos, junto con errores recientes y acciones de reparación. La prueba ampliada de voz, alineación, fondo y exportación solo usa las muestras que elijas; si faltan, indica «Sin probar». El informe se previsualiza, copia o guarda en un archivo local sin envío automático y oculta rutas personales. El registro rotativo de arranque y trabajos se guarda en `.cache/logs`, y **Restablecer preferencias…** pide confirmación y crea antes una copia verificada en `.cache/preferences-backups`.
+
 ## Edición básica
 
 1. Importa o arrastra archivos. El primer video inicia el montaje. Usa **Añadir a pista de video** para incorporar más clips, o **Reemplazar clip** para cambiar el seleccionado.
