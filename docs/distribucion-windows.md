@@ -10,7 +10,7 @@ Abre `MiVideoStudio_<versión>_Setup.exe`, elige una carpeta dedicada al editor 
 
 Extrae `MiVideoStudio_<versión>_Portable.zip` en una carpeta donde puedas escribir. Abre `MiVideoStudio.exe` y conserva juntos el ejecutable y sus subdirectorios. El archivo `portable.flag` activa el almacenamiento local en `datos`. Puedes llevar esa carpeta a otro equipo para conservar los componentes descargados y la configuración. Un proyecto `.mvs` referencia sus medios por ruta y puede pedir que vuelvas a localizarlos.
 
-Para actualizar el portable, cierra el editor y conserva la carpeta `datos` al cambiar los archivos del programa.
+Para actualizar el portable, cierra el editor y conserva la carpeta `datos` al cambiar los archivos del programa. También puedes usar **Más → Actualización local…** con un paquete compatible con el modo portable; los respaldos de esa copia quedan en `datos/.cache/updates`, separados de los de la instalación. [Guía de traslado y actualización local](traslado-actualizacion.md).
 
 ## Reutilizar modelos
 

@@ -9,9 +9,12 @@ from ..models import set_shared_models_folder, shared_models_folder
 
 class ModelFolders(QWidget):
     changed = Signal()
+    preferences_imported = Signal()
 
-    def __init__(self):
+    def __init__(self, settings=None):
         super().__init__()
+        self.settings = settings
+        self.transfer_dialog = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         location = QHBoxLayout()
@@ -34,6 +37,14 @@ class ModelFolders(QWidget):
             control.setAutoDefault(False)
             row.addWidget(control)
         layout.addLayout(row)
+        transfer_row = QHBoxLayout()
+        self.transfer = QPushButton("Traslado sin internet…")
+        self.transfer.setAutoDefault(False)
+        self.transfer.setToolTip("Exporta o importa modelos y preferencias portables por separado.")
+        self.transfer.clicked.connect(self._open_transfer)
+        transfer_row.addWidget(self.transfer)
+        transfer_row.addStretch()
+        layout.addLayout(transfer_row)
         self._refresh()
 
     def _refresh(self):
@@ -67,3 +78,20 @@ class ModelFolders(QWidget):
             QMessageBox.warning(self, "Carpeta de modelos", str(error))
         else:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+    def _open_transfer(self):
+        from .transfer_dialog import TransferDialog
+
+        dialog = TransferDialog(self, self.settings)
+        dialog.models_changed.connect(self._transfer_models_changed)
+        dialog.preferences_imported.connect(self.preferences_imported)
+        self.transfer_dialog = dialog
+        try:
+            dialog.exec()
+        finally:
+            self.transfer_dialog = None
+            dialog.deleteLater()
+
+    def _transfer_models_changed(self):
+        self._refresh()
+        self.changed.emit()

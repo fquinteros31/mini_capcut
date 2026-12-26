@@ -6603,6 +6603,8 @@ class InterfaceTests(QtWindowTestCase):
             labels = [action.text() for action in window.header_row.menu.actions()]
             self.assertIn("Espacio y mantenimiento…", labels)
             self.assertIn("Diagnóstico y soporte…", labels)
+            self.assertIn("Traslado sin internet…", labels)
+            self.assertIn("Actualización local…", labels)
             action = next(item for item in window.header_row.menu.actions()
                           if item.text() == "Diagnóstico y soporte…")
             self.assertTrue(action.isEnabled())
@@ -6611,9 +6613,173 @@ class InterfaceTests(QtWindowTestCase):
                 action.trigger()
             dialog_type.assert_called_once_with(window, window.tools, window.settings)
             dialog_type.return_value.preferences_reset.connect.assert_called_once()
+
+            transfer_action = next(item for item in window.header_row.menu.actions()
+                                   if item.text() == "Traslado sin internet…")
+            with patch("mi_video_studio.ui.transfer_dialog.TransferDialog") as transfer_type:
+                transfer_type.return_value.exec.return_value = 0
+                transfer_action.trigger()
+            transfer_type.assert_called_once_with(window, window.settings)
+            transfer_type.return_value.preferences_imported.connect.assert_called_once()
+            transfer_type.return_value.models_changed.connect.assert_called_once()
+
+            update_action = next(item for item in window.header_row.menu.actions()
+                                 if item.text() == "Actualización local…")
+            with patch("mi_video_studio.ui.update_dialog.UpdateDialog") as update_type:
+                update_type.return_value.exec.return_value = 0
+                update_action.trigger()
+            update_type.assert_called_once_with(window)
+            update_type.return_value.updated.connect.assert_called_once()
         finally:
             discard_and_close(window)
             app.processEvents()
+
+    def test_model_folders_offers_transfer_dialog_and_forwards_changes(self):
+        from PySide6.QtWidgets import QApplication
+        from mi_video_studio.ui.model_folders import ModelFolders
+
+        app = QApplication.instance() or QApplication([])
+        widget = ModelFolders()
+        self.assertEqual(widget.transfer.text(), "Traslado sin internet…")
+        changed = []
+        widget.changed.connect(lambda: changed.append(True))
+        with patch("mi_video_studio.ui.transfer_dialog.TransferDialog") as dialog_type:
+            dialog_type.return_value.exec.return_value = 0
+            widget.transfer.click()
+        dialog_type.assert_called_once_with(widget, None)
+        dialog_type.return_value.models_changed.connect.assert_called_once()
+        dialog_type.return_value.preferences_imported.connect.assert_called_once()
+
+    def test_transfer_dialog_exports_and_imports_preferences_and_models_with_confirmation(self):
+        import json
+        from dataclasses import replace
+        from types import SimpleNamespace
+        from PySide6.QtCore import QSettings
+        from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
+        from mi_video_studio.subtitles import CaptionStyle
+        from mi_video_studio.ui.transfer_dialog import TransferDialog
+
+        app = QApplication.instance() or QApplication([])
+        with TemporaryDirectory(prefix="mvs-traslado-interfaz-") as directory:
+            root = Path(directory).resolve()
+            settings_path = root / "perfil" / ".components" / "settings.ini"
+            settings_path.parent.mkdir(parents=True)
+            settings = QSettings(str(settings_path), QSettings.Format.IniFormat)
+            style = replace(CaptionStyle.from_base("Clásico"), name="Estilo de viaje")
+            settings.setValue("captions/styles", json.dumps([style.to_record()], ensure_ascii=False))
+            settings.setValue("assistant/model", "qwen3:4b")
+            settings.sync()
+            preferences = root / "preferencias-mvs.json"
+            dialog = TransferDialog(None, settings)
+            dialog.show()
+            try:
+                with patch.object(QFileDialog, "getSaveFileName", return_value=(str(preferences), "")):
+                    dialog.export_preferences_button.click()
+                    wait_until(lambda: dialog.jobs.cancel is None and "exportadas" in dialog.status.text())
+                self.assertTrue(preferences.is_file())
+                settings.setValue("assistant/model", "otro-modelo")
+                settings.sync()
+                imported = []
+                dialog.preferences_imported.connect(lambda: imported.append(True))
+                with (patch.object(QFileDialog, "getOpenFileName", return_value=(str(preferences), "")),
+                      patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes)):
+                    dialog.import_preferences_button.click()
+                    wait_until(lambda: dialog.jobs.cancel is None and "importadas" in dialog.status.text(), timeout=10)
+                self.assertEqual(imported, [True])
+                self.assertEqual(settings.value("assistant/model"), "qwen3:4b")
+                self.assertEqual(len(list((root / "perfil" / ".cache" / "preferences-backups").glob("*"))), 1)
+
+                models_dir = root / "destino-modelos"
+                models_dir.mkdir()
+                exported = []
+                changed = []
+                dialog.models_changed.connect(lambda: changed.append(True))
+                import mi_video_studio.ui.transfer_dialog as transfer_ui
+                with (patch.object(QFileDialog, "getExistingDirectory", return_value=str(models_dir)),
+                      patch.object(transfer_ui, "export_models",
+                                   side_effect=lambda target, cancel, progress: exported.append(target) or target)):
+                    dialog.export_models_button.click()
+                    wait_until(lambda: dialog.jobs.cancel is None and "exportados" in dialog.status.text())
+                self.assertEqual(exported, [models_dir / "modelos-mvs"])
+
+                plan = SimpleNamespace(packages=(object(), object()), install=(object(),), skipped=(),
+                                       total_bytes=2048)
+                with (patch.object(QFileDialog, "getExistingDirectory", return_value=str(models_dir)),
+                      patch.object(transfer_ui, "plan_model_import", return_value=plan) as planned,
+                      patch.object(transfer_ui, "import_models",
+                                   return_value=SimpleNamespace(installed=("Modelo",), skipped=("Otro",))) as applying,
+                      patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes)):
+                    dialog.import_models_button.click()
+                    wait_until(lambda: dialog.jobs.cancel is None and "Modelos importados" in dialog.status.text(),
+                               timeout=10)
+                planned.assert_called_once()
+                applying.assert_called_once()
+                self.assertEqual(changed, [True])
+            finally:
+                dialog.reject()
+                app.processEvents()
+
+    def test_update_dialog_shows_plan_and_applies_with_confirmation(self):
+        import hashlib
+        import json
+        from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
+        from mi_video_studio.local_updates import UPDATE_FORMAT, UPDATE_MANIFEST
+        from mi_video_studio.ui.update_dialog import UpdateDialog
+
+        app = QApplication.instance() or QApplication([])
+        with TemporaryDirectory(prefix="mvs-actualizacion-interfaz-") as directory:
+            root = Path(directory).resolve()
+            target = root / "portable"
+            target.mkdir()
+            (target / "portable.flag").write_text("Mi Video Studio\n", encoding="ascii")
+            (target / "version.txt").write_text("0.14.0\n", encoding="ascii")
+            (target / "programa.bin").write_bytes(b"anterior")
+            data_root = target / "datos"
+            (data_root / "components").mkdir(parents=True)
+            (data_root / "components" / "settings.ini").write_text("[General]\n", encoding="utf-8")
+            package = root / "paquete"
+            package.mkdir()
+            contents = {"version.txt": b"0.15.0\n", "programa.bin": b"nuevo"}
+            records = []
+            for relative, data in contents.items():
+                path = package / relative
+                path.write_bytes(data)
+                records.append({"path": relative, "size": len(data),
+                                "sha256": hashlib.sha256(data).hexdigest()})
+            manifest = {"format": UPDATE_FORMAT, "version": 1, "kind": "aplicacion", "mode": "portable",
+                        "new_version": "0.15.0", "min_version": "0.14.0",
+                        "changes": ["Cambio visible de prueba"], "files": records}
+            (package / UPDATE_MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
+
+            dialog = UpdateDialog(None, target=target, data_root=data_root)
+            dialog.show()
+            updated = []
+            dialog.updated.connect(updated.append)
+            try:
+                with patch.object(QFileDialog, "getExistingDirectory", return_value=str(package)):
+                    dialog.package_button.click()
+                dialog.plan_button.click()
+                wait_until(lambda: dialog.jobs.cancel is None and dialog.plan is not None, timeout=10)
+                text = dialog.preview.toPlainText()
+                for expected in ("Versión anterior: 0.14.0", "Versión nueva: 0.15.0", "Cambio visible de prueba",
+                                 "Espacio requerido:", "Plan de recuperación:"):
+                    self.assertIn(expected, text)
+                self.assertTrue(dialog.apply_button.isEnabled())
+                with (patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes) as ask,
+                      patch.object(QMessageBox, "information") as done):
+                    dialog.apply_button.click()
+                    wait_until(lambda: dialog.jobs.cancel is None and "Actualización completada" in dialog.status.text(),
+                               timeout=10)
+                self.assertIn("0.14.0", ask.call_args.args[2])
+                self.assertIn("respaldo recuperable", ask.call_args.args[2])
+                done.assert_called_once()
+                self.assertEqual(updated, ["0.15.0"])
+                self.assertEqual((target / "version.txt").read_text(encoding="ascii").strip(), "0.15.0")
+                self.assertEqual((target / "programa.bin").read_bytes(), b"nuevo")
+                self.assertFalse(dialog.apply_button.isEnabled())
+            finally:
+                dialog.reject()
+                app.processEvents()
 
     def test_component_repair_replaces_selection_and_keeps_independent_reports(self):
         from PySide6.QtCore import QSettings, QTimer

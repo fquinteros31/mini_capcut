@@ -129,7 +129,8 @@ class ComponentsDialog(QDialog):
         runtime.addStretch()
         layout.addLayout(runtime)
 
-        self.model_folders = ModelFolders()
+        self.model_folders = ModelFolders(getattr(parent, "settings", None))
+        self.model_folders.preferences_imported.connect(self._preferences_imported)
         layout.addWidget(self.model_folders)
         self.model_rows = []
         for model, key, install, verify in MODEL_CONTROLS:
@@ -157,6 +158,12 @@ class ComponentsDialog(QDialog):
             self.reports.pop(key, None)
         self.inventory = {item.spec.key: item for item in inventory(self.tools)}
         self._refresh_models()
+
+    def _preferences_imported(self):
+        reload_settings = getattr(self.parent(), "reload_settings", None)
+        if callable(reload_settings):
+            reload_settings()
+            self.model_folders.settings = self.parent().settings
 
     def _refresh_models(self):
         for model, key, description, verify, install in self.model_rows:

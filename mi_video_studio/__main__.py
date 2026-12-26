@@ -25,6 +25,17 @@ def main():
 
     started = monotonic()
     configure_logging()
+    try:
+        from .local_updates import recover_pending_update
+        from .media import components_root
+
+        recovered = recover_pending_update(components_root().parent)
+        if recovered:
+            record_event("actualización", 0.0, "ok",
+                         "Se restauró la versión anterior tras interrumpir una actualización.")
+    except Exception as recovery_error:
+        record_event("actualización", 0.0, "error",
+                     f"No se pudo recuperar una actualización pendiente: {recovery_error}")
 
     def failed(error):
         record_event("arranque", monotonic() - started, "error", f"{type(error).__name__}: {error}")

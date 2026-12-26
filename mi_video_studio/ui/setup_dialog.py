@@ -55,8 +55,9 @@ class SetupDialog(QDialog):
         self.ffmpeg_folder = self._button(locations, "Buscar FFmpeg…", self._select_ffmpeg)
         self.refresh = self._button(locations, "Volver a comprobar", self._refresh)
         layout.addLayout(locations)
-        self.model_folders = ModelFolders()
+        self.model_folders = ModelFolders(self.window.settings)
         self.model_folders.changed.connect(self._refresh)
+        self.model_folders.preferences_imported.connect(self._preferences_imported)
         layout.addWidget(self.model_folders)
         actions = QHBoxLayout()
         self.exit_button = self._button(actions, "Salir", self.reject)
@@ -80,6 +81,12 @@ class SetupDialog(QDialog):
 
     def _show_status(self, message):
         self.status.setText(message)
+
+    def _preferences_imported(self):
+        reload_settings = getattr(self.window, "reload_settings", None)
+        if callable(reload_settings):
+            reload_settings()
+        self.model_folders.settings = self.window.settings
 
     def _refresh(self):
         self.window.tools = self.window._detect_tools()

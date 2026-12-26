@@ -149,6 +149,9 @@ class MainWindow(QMainWindow):
                                                              self.open_storage_maintenance)
         self.diagnostics_action = self.header_row.menu.addAction("Diagnóstico y soporte…",
                                                                  self.open_diagnostics)
+        self.transfer_action = self.header_row.menu.addAction("Traslado sin internet…",
+                                                              self.open_transfer)
+        self.update_action = self.header_row.menu.addAction("Actualización local…", self.open_update)
         header.addWidget(self.header_row)
         main.addWidget(top)
         self.workspace_split = QSplitter(Qt.Orientation.Vertical)
@@ -464,6 +467,8 @@ class MainWindow(QMainWindow):
         self.assistant_button.setEnabled(not busy)
         self.storage_action.setEnabled(not busy)
         self.diagnostics_action.setEnabled(not busy)
+        self.transfer_action.setEnabled(not busy)
+        self.update_action.setEnabled(not busy)
         self.project_menu.setEnabled(not busy)
         if self.timeline.can_edit != (not busy):
             self.timeline.can_edit = not busy
@@ -2702,6 +2707,39 @@ class MainWindow(QMainWindow):
         self.settings.sync()
         self._controls()
         self.statusBar().showMessage(f"Preferencias restablecidas. Respaldo: {Path(backup).name}", 8000)
+
+    def reload_settings(self):
+        path = self.settings.fileName()
+        self.settings = QSettings(path, QSettings.Format.IniFormat)
+        self.settings.sync()
+        self._restore_panels()
+        self._controls()
+
+    def open_transfer(self):
+        if self.jobs.cancel is not None:
+            return
+        from .transfer_dialog import TransferDialog
+
+        dialog = TransferDialog(self, self.settings)
+        dialog.preferences_imported.connect(self.reload_settings)
+        dialog.models_changed.connect(self._transfer_models_changed)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def _transfer_models_changed(self):
+        self.component_reports.clear()
+        self._controls()
+
+    def open_update(self):
+        if self.jobs.cancel is not None:
+            return
+        from .update_dialog import UpdateDialog
+
+        dialog = UpdateDialog(self)
+        dialog.updated.connect(lambda version: self.statusBar().showMessage(
+            f"Actualización local preparada: versión {version}. Reinicia para usarla.", 10000))
+        dialog.exec()
+        dialog.deleteLater()
 
     def open_batch_export(self):
         if self.tools is None or self.jobs.cancel is not None:

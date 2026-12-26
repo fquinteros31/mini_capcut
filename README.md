@@ -30,6 +30,10 @@ En **Más → Espacio y mantenimiento…** puedes revisar el inventario local po
 
 En **Más → Diagnóstico y soporte…** puedes revisar sistema, versiones, espacio, memoria, FFmpeg, Quick Sync, motor de IA y modelos, junto con errores recientes y acciones de reparación. La prueba ampliada de voz, alineación, fondo y exportación solo usa las muestras que elijas; si faltan, indica «Sin probar». El informe se previsualiza, copia o guarda en un archivo local sin envío automático y oculta rutas personales. El registro rotativo de arranque y trabajos se guarda en `.cache/logs`, y **Restablecer preferencias…** pide confirmación y crea antes una copia verificada en `.cache/preferences-backups`.
 
+Para llevar modelos o preferencias a otro equipo sin internet, abre **Componentes y dependencias → Traslado sin internet…** o **Más → Traslado sin internet…**. Los modelos se exportan e importan como una carpeta verificada contra el catálogo local; las preferencias portables van en un JSON aparte que excluye rutas personales, recientes y ajustes de hardware. También puedes usar `python -m scripts.maintenance` con las acciones `exportar-modelos`, `importar-modelos`, `exportar-preferencias` e `importar-preferencias`.
+
+**Más → Actualización local…** revisa un paquete antes de aplicarlo: muestra versión anterior y nueva, cambios, espacio y plan de recuperación, conserva la versión y configuración anteriores y restaura automáticamente si falla la activación o la verificación. Las copias portable e instalada mantienen rutas de datos y respaldos separadas. [Guía de traslado y actualización local](docs/traslado-actualizacion.md).
+
 ## Edición básica
 
 1. Importa o arrastra archivos. El primer video inicia el montaje. Usa **Añadir a pista de video** para incorporar más clips, o **Reemplazar clip** para cambiar el seleccionado.

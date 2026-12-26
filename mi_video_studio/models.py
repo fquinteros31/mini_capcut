@@ -1,11 +1,15 @@
 """Modelos de IA locales con revisión y huellas de origen fijas."""
 
 import hashlib
+import json
 import logging
+import os
 import shutil
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
+from threading import Event
 from urllib.request import urlopen
 from uuid import uuid4
 
@@ -88,6 +92,36 @@ HUMAN = Model("PP-HumanSeg", "Apache 2.0", "opencv/human_segmentation_pphumanseg
 ))
 
 _MODEL_SOURCE = "carpeta-de-modelos.txt"
+MODEL_BUNDLE_FORMAT = "mi-video-studio-modelos"
+MODEL_BUNDLE_VERSION = 1
+MODEL_BUNDLE_MANIFEST = "modelos-mvs.json"
+MAX_MODEL_MANIFEST_BYTES = 1_000_000
+MODEL_CATALOG = (*SPEECH_MODELS, HUMAN)
+
+
+@dataclass(frozen=True)
+class BundleModel:
+    model: Model
+    directory: Path
+
+
+@dataclass(frozen=True)
+class ModelImportPlan:
+    bundle: Path
+    packages: tuple[BundleModel, ...]
+    install: tuple[Model, ...]
+    total_bytes: int
+
+    @property
+    def skipped(self):
+        installed = set(self.install)
+        return tuple(package.model for package in self.packages if package.model not in installed)
+
+
+@dataclass(frozen=True)
+class ModelImportResult:
+    installed: tuple[str, ...]
+    skipped: tuple[str, ...]
 
 
 def shared_models_folder():
@@ -286,3 +320,379 @@ def install_model(model, cancel, progress):
                     LOG.warning("No se pudo guardar la última prueba de %s: %s", model.label, error)
         progress(100)
         return model.label
+
+
+def _transfer_check(cancel):
+    if cancel is not None and cancel.is_set():
+        raise Cancelled("Transferencia de modelos cancelada.")
+
+
+def _model_file_relative(model, file):
+    return Path("archivos") / model.repo.split("/")[-1] / model.revision / file.name
+
+
+def _safe_bundle_file(root, relative, cancel):
+    _transfer_check(cancel)
+    candidate = root / relative
+    try:
+        if not candidate.is_file():
+            raise MediaError(f"Falta el archivo {relative.as_posix()} del paquete de modelos.")
+        cursor = candidate
+        while cursor != root:
+            if cursor.is_symlink() or cursor.is_junction():
+                raise MediaError("El paquete de modelos contiene enlaces o uniones no permitidas.")
+            cursor = cursor.parent
+        if not candidate.resolve(strict=True).is_relative_to(root):
+            raise MediaError("El paquete de modelos contiene una ruta fuera de su carpeta.")
+    except OSError as error:
+        raise MediaError(f"No se pudo leer {relative.as_posix()} del paquete de modelos.") from error
+    return candidate
+
+
+def _verify_model_file(path, file, cancel, advance=None):
+    _transfer_check(cancel)
+    try:
+        if path.is_symlink() or path.is_junction() or not path.is_file() or path.stat().st_size != file.size:
+            raise MediaError(f"El archivo {file.name} no coincide con el tamaño del catálogo local.")
+        digest = _digest(file)
+        total = 0
+        with path.open("rb") as source:
+            while chunk := source.read(1024 * 1024):
+                _transfer_check(cancel)
+                digest.update(chunk)
+                total += len(chunk)
+                if advance is not None:
+                    advance(len(chunk))
+    except MediaError:
+        raise
+    except OSError as error:
+        raise MediaError(f"No se pudo leer el archivo {file.name} del paquete de modelos.") from error
+    if total != file.size or digest.hexdigest() != file.digest:
+        raise MediaError(f"La huella de {file.name} no coincide con el catálogo local.")
+
+
+def _copy_model_file(source, destination, file, label, cancel, advance):
+    _transfer_check(cancel)
+    try:
+        before = source.stat()
+        if source.is_symlink() or source.is_junction() or not source.is_file() or before.st_size != file.size:
+            raise MediaError(f"El archivo {file.name} de {label} no está disponible.")
+        digest = _digest(file)
+        count = 0
+        with source.open("rb") as original, destination.open("xb") as output:
+            while chunk := original.read(1024 * 1024):
+                _transfer_check(cancel)
+                count += len(chunk)
+                digest.update(chunk)
+                output.write(chunk)
+                if advance is not None:
+                    advance(len(chunk))
+            output.flush()
+            os.fsync(output.fileno())
+        after = source.stat()
+        if (count != file.size or digest.hexdigest() != file.digest
+                or (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns)):
+            raise MediaError(f"El archivo {file.name} de {label} cambió o no coincide con el catálogo local.")
+    except MediaError:
+        raise
+    except OSError as error:
+        raise MediaError(f"No se pudo copiar {file.name} de {label}.") from error
+    _verify_model_file(destination, file, cancel)
+
+
+def _manifest_object(pairs):
+    record = dict(pairs)
+    if len(record) != len(pairs):
+        raise ValueError
+    return record
+
+
+def _read_model_manifest(root):
+    manifest = root / MODEL_BUNDLE_MANIFEST
+    if manifest.is_symlink() or manifest.is_junction() or not manifest.is_file():
+        raise MediaError("La carpeta seleccionada no contiene un paquete de modelos válido.")
+    try:
+        with manifest.open("rb") as source:
+            raw = source.read(MAX_MODEL_MANIFEST_BYTES + 1)
+        if len(raw) > MAX_MODEL_MANIFEST_BYTES:
+            raise ValueError
+        record = json.loads(raw.decode("utf-8"), object_pairs_hook=_manifest_object)
+        if (not isinstance(record, dict) or set(record) != {"format", "version", "models"}
+                or record.get("format") != MODEL_BUNDLE_FORMAT or type(record.get("version")) is not int
+                or record["version"] != MODEL_BUNDLE_VERSION or not isinstance(record.get("models"), list)):
+            raise ValueError
+    except (OSError, UnicodeError, ValueError, TypeError, RecursionError) as error:
+        raise MediaError("El manifiesto de modelos tiene un formato o una versión incompatible.") from error
+    return record["models"]
+
+
+def _bundle_files(root):
+    found = []
+    for current, directories, files in os.walk(root, topdown=True, followlinks=False):
+        current_path = Path(current)
+        for name in (*directories, *files):
+            path = current_path / name
+            if path.is_symlink() or path.is_junction():
+                raise MediaError("El paquete de modelos contiene enlaces o uniones no permitidas.")
+        for name in files:
+            path = current_path / name
+            if not path.is_file():
+                raise MediaError("El paquete de modelos contiene un elemento que no es un archivo regular.")
+            found.append(path.relative_to(root).as_posix())
+    return set(found)
+
+
+def _local_model_ready(model, cancel):
+    directory = model.directory
+    if not model._complete(directory):
+        return False
+    try:
+        _check_files(model, directory, cancel)
+    except Cancelled:
+        raise
+    except MediaError:
+        return False
+    return True
+
+
+def export_models(destination, models=None, cancel=None, progress=None):
+    cancel = cancel if cancel is not None else Event()
+    progress = progress if progress is not None else (lambda _: None)
+    if models is None:
+        selected = []
+        for model in MODEL_CATALOG:
+            _transfer_check(cancel)
+            if model.available_directory() is not None:
+                selected.append(model)
+        if not selected:
+            raise MediaError("No hay modelos disponibles para exportar.")
+    else:
+        selected = list(models)
+    if not selected or len(set(selected)) != len(selected) or any(model not in MODEL_CATALOG for model in selected):
+        raise MediaError("Selecciona modelos distintos y conocidos por el catálogo local.")
+    verified = []
+    for model in selected:
+        _transfer_check(cancel)
+        verified.append((model, check_model(model, cancel)))
+    destination = Path(os.path.abspath(destination))
+    if os.path.lexists(destination):
+        raise MediaError("El destino ya existe. Elige otra carpeta para exportar los modelos.")
+    parent = destination.parent
+    try:
+        parent.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        raise MediaError("No se pudo crear la carpeta de destino de los modelos.") from error
+    total = sum(file.size for model, _ in verified for file in model.files)
+    try:
+        free = shutil.disk_usage(parent).free
+    except OSError as error:
+        raise MediaError("No se pudo comprobar el espacio para exportar los modelos.") from error
+    if free < total + 65536:
+        raise MediaError("No hay espacio suficiente para exportar los modelos a esa carpeta.")
+    completed, last = 0, -1
+
+    def advance(amount):
+        nonlocal completed, last
+        completed += amount
+        value = min(99, int(99 * completed / max(1, total))) if total else 99
+        if value != last:
+            progress(value)
+            last = value
+
+    with TemporaryDirectory(dir=parent, prefix=".mvs-modelos-export-") as temporary:
+        folder = Path(temporary) / "paquete"
+        folder.mkdir()
+        entries = []
+        for model, source_dir in verified:
+            files = []
+            for file in model.files:
+                _transfer_check(cancel)
+                relative = _model_file_relative(model, file)
+                target = folder / Path(*relative.parts)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                _copy_model_file(Path(source_dir) / file.name, target, file, model.label, cancel, advance)
+                files.append({"name": file.name, "size": file.size, "digest": file.digest,
+                              "path": relative.as_posix()})
+            entries.append({"repo": model.repo, "revision": model.revision, "label": model.label,
+                            "files": files})
+        manifest = {"format": MODEL_BUNDLE_FORMAT, "version": MODEL_BUNDLE_VERSION, "models": entries}
+        (folder / MODEL_BUNDLE_MANIFEST).write_text(json.dumps(manifest, ensure_ascii=False, indent=2),
+                                                    encoding="utf-8")
+        _transfer_check(cancel)
+        if os.path.lexists(destination):
+            raise MediaError("El destino ya existe. Elige otra carpeta para exportar los modelos.")
+        folder.rename(destination)
+    progress(100)
+    return destination
+
+
+def plan_model_import(bundle, cancel=None, progress=None):
+    cancel = cancel if cancel is not None else Event()
+    progress = progress if progress is not None else (lambda _: None)
+    _transfer_check(cancel)
+    source_folder = Path(bundle)
+    if source_folder.is_symlink() or source_folder.is_junction():
+        raise MediaError("El paquete de modelos debe ser una carpeta local sin enlaces.")
+    try:
+        root = source_folder.resolve(strict=True)
+    except OSError as error:
+        raise MediaError("Selecciona una carpeta de modelos disponible.") from error
+    if not root.is_dir():
+        raise MediaError("El paquete de modelos debe ser una carpeta local sin enlaces.")
+    records = _read_model_manifest(root)
+    if not records or len(records) > len(MODEL_CATALOG):
+        raise MediaError("El manifiesto de modelos no contiene una selección válida.")
+    catalog = {(model.repo, model.revision): model for model in MODEL_CATALOG}
+    packages = []
+    seen_models = set()
+    expected_files = []
+    for record in records:
+        _transfer_check(cancel)
+        try:
+            if (not isinstance(record, dict) or set(record) != {"repo", "revision", "label", "files"}
+                    or not isinstance(record["files"], list)):
+                raise ValueError
+            model = catalog.get((record["repo"], record["revision"]))
+            if model is None or record["label"] != model.label:
+                raise MediaError("El paquete contiene un modelo o una revisión que no pertenece al catálogo local.")
+            if model in seen_models:
+                raise ValueError
+            seen_models.add(model)
+            file_records = {}
+            for item in record["files"]:
+                if not isinstance(item, dict) or set(item) != {"name", "size", "digest", "path"}:
+                    raise ValueError
+                name = item["name"]
+                if name in file_records:
+                    raise ValueError
+                file_records[name] = item
+            expected = {file.name: file for file in model.files}
+            if set(file_records) != set(expected):
+                raise MediaError(f"El paquete no contiene exactamente los archivos de {model.label}.")
+            for name, file in expected.items():
+                item = file_records[name]
+                relative = _model_file_relative(model, file)
+                if (type(item["size"]) is not int or item["size"] != file.size or item["digest"] != file.digest
+                        or item["path"] != relative.as_posix()):
+                    raise MediaError(f"El archivo {name} no coincide con el catálogo confiable local.")
+                expected_files.append((model, file, relative))
+            packages.append(BundleModel(model, root / "archivos" / model.repo.split("/")[-1] / model.revision))
+        except MediaError:
+            raise
+        except (KeyError, TypeError, ValueError) as error:
+            raise MediaError("El manifiesto de modelos contiene entradas inválidas.") from error
+    expected_names = {relative.as_posix() for _, _, relative in expected_files}
+    if _bundle_files(root) != expected_names | {MODEL_BUNDLE_MANIFEST}:
+        raise MediaError("El paquete de modelos contiene archivos no declarados o le faltan archivos.")
+    total = sum(file.size for _, file, _ in expected_files)
+    completed, last = 0, -1
+
+    def advance(amount):
+        nonlocal completed, last
+        completed += amount
+        value = min(99, int(99 * completed / max(1, total))) if total else 99
+        if value != last:
+            progress(value)
+            last = value
+
+    for model, file, relative in expected_files:
+        source = _safe_bundle_file(root, relative, cancel)
+        _verify_model_file(source, file, cancel, advance)
+    install = tuple(package.model for package in packages if not _local_model_ready(package.model, cancel))
+    progress(100)
+    return ModelImportPlan(root, tuple(packages), install, total)
+
+
+def import_models(plan, cancel=None, progress=None):
+    cancel = cancel if cancel is not None else Event()
+    progress = progress if progress is not None else (lambda _: None)
+    if not isinstance(plan, ModelImportPlan):
+        raise MediaError("Revisa el paquete de modelos antes de importarlo.")
+    skipped = tuple(package.model.label for package in plan.packages if package.model not in plan.install)
+    if not plan.install:
+        progress(100)
+        return ModelImportResult((), skipped)
+    packages = {package.model: package for package in plan.packages}
+    if any(model not in packages for model in plan.install) or any(model not in MODEL_CATALOG for model in plan.install):
+        raise MediaError("El plan de modelos no coincide con el catálogo local.")
+    from .component_catalog import (ComponentStatus, component_for_model, component_key_for_model,
+                                   component_lock, ensure_free_space, minimal_model_test, record_result)
+    _transfer_check(cancel)
+    root = Path(plan.bundle).resolve(strict=True)
+    local_root = components_root() / "models"
+    if local_root.is_symlink() or local_root.is_junction():
+        raise MediaError("La carpeta local de modelos está redirigida. Revísala antes de importar.")
+    total = sum(file.size for model in plan.install for file in model.files)
+    ensure_free_space(local_root, total, "importación de modelos")
+    try:
+        local_root.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        raise MediaError("No se pudo preparar la carpeta local de modelos.") from error
+    completed, last = 0, -1
+
+    def advance(amount):
+        nonlocal completed, last
+        completed += amount
+        value = min(99, int(99 * completed / max(1, total))) if total else 99
+        if value != last:
+            progress(value)
+            last = value
+
+    with ExitStack() as stack:
+        for model in plan.install:
+            stack.enter_context(component_lock(component_key_for_model(model), model.label, root=components_root()))
+        with TemporaryDirectory(dir=local_root, prefix=".mvs-importar-") as temporary:
+            stages = {}
+            for model in plan.install:
+                _transfer_check(cancel)
+                stage = Path(temporary) / f"{model.repo.split('/')[-1]}-{model.revision[:12]}"
+                stage.mkdir()
+                for file in model.files:
+                    relative = _model_file_relative(model, file)
+                    source = _safe_bundle_file(root, relative, cancel)
+                    _copy_model_file(source, stage / file.name, file, model.label, cancel, advance)
+                    _transfer_check(cancel)
+                minimal_model_test(model, stage, cancel)
+                stages[model] = stage
+            _transfer_check(cancel)
+            activated = []
+            try:
+                for model in plan.install:
+                    destination = model.directory
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    backup = destination.with_name(f".{destination.name}.respaldo-{uuid4().hex[:10]}")
+                    had_old = destination.exists()
+                    if had_old:
+                        destination.rename(backup)
+                    try:
+                        stages[model].rename(destination)
+                    except OSError:
+                        if had_old and backup.exists() and not destination.exists():
+                            backup.rename(destination)
+                        raise
+                    activated.append((model, destination, backup, had_old))
+            except Exception:
+                for model, destination, backup, had_old in reversed(activated):
+                    try:
+                        if destination.exists():
+                            shutil.rmtree(destination)
+                        if backup.exists():
+                            backup.rename(destination)
+                    except OSError:
+                        LOG.exception("No se pudo revertir la importación de %s", model.label)
+                raise
+            installed = []
+            for model, destination, backup, had_old in activated:
+                if backup.exists():
+                    try:
+                        shutil.rmtree(backup)
+                    except OSError as error:
+                        LOG.warning("No se pudo retirar el respaldo anterior de %s: %s", model.label, error)
+                try:
+                    record_result(component_for_model(model), ComponentStatus.VERIFIED,
+                                  f"{model.label} importado sin conexión y verificado.", location=destination)
+                except OSError as error:
+                    LOG.warning("No se pudo guardar la última prueba de %s: %s", model.label, error)
+                installed.append(model.label)
+    progress(100)
+    return ModelImportResult(tuple(installed), skipped)
