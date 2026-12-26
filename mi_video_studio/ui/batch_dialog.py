@@ -356,6 +356,10 @@ class BatchDialog(QDialog):
             self.detail.setPlainText(detail)
         if state == BatchState.EXPORTING:
             self.summary.setText(f"Exportando {item.request.project.name} · {item.request.profile_name}…")
+        elif state == BatchState.EXPORTED:
+            remember = getattr(self.parent(), "_remember_export", None) if callable(self.parent) else None
+            if callable(remember) and item.output is not None:
+                remember(item.output)
 
     def _progressed(self, index, percent, elapsed):
         if not 0 <= index < len(self.active_items):

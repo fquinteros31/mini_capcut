@@ -6364,6 +6364,79 @@ class InterfaceTests(QtWindowTestCase):
                 self.assertFalse(window.isVisible())
                 app.processEvents()
 
+    def test_storage_dialog_inventory_selection_confirmation_and_partial_cleanup(self):
+        import json
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QApplication, QMessageBox
+        from mi_video_studio.component_catalog import MODEL_SPECS
+        from mi_video_studio.session_cleanup import SESSION_MARKER
+        from mi_video_studio.storage_maintenance import StorageLocations
+        from mi_video_studio.ui.storage_dialog import StorageDialog
+
+        app = QApplication.instance() or QApplication([])
+        with TemporaryDirectory(prefix="mvs-espacio-interfaz-") as directory:
+            root = Path(directory).resolve()
+            workspace = root / "perfil"
+            components = workspace / "components"
+            components.mkdir(parents=True)
+            locations = StorageLocations(
+                components=components, workspace=workspace,
+                recovery=workspace / ".cache" / "recovery",
+                backgrounds=workspace / ".cache" / "backgrounds",
+                library=workspace / ".library", derived=workspace / ".derived", brand=workspace / ".brand",
+                temp=root / "temp", shared_models=None, exports=())
+            locations.temp.mkdir()
+            locations.recovery.mkdir(parents=True)
+            recovery = locations.recovery / "sesion.mvs"
+            recovery.write_bytes(b"recuperacion")
+            inactive = locations.temp / "mvs-vista-rapida-inactiva"
+            inactive.mkdir()
+            (inactive / SESSION_MARKER).write_text(json.dumps({"pid": 2_147_483_647}), encoding="utf-8")
+            (inactive / "vista.mp4").write_bytes(b"temporal")
+            spec = MODEL_SPECS[0]
+            model_dir = (components / "models" / spec.model.repo.split("/")[-1] / spec.model.revision)
+            model_dir.mkdir(parents=True)
+            (model_dir / "modelo.bin").write_bytes(b"modelo")
+
+            dialog = StorageDialog(None, locations=locations)
+            dialog.show()
+            wait_until(lambda: dialog.jobs.cancel is None and dialog.job_kind is None, timeout=10)
+            try:
+                self.assertEqual([dialog.table.horizontalHeaderItem(i).text() for i in range(6)],
+                                 ["Liberar", "Categoría", "Ruta", "Tamaño", "Modificado", "Protección o aviso"])
+                rows = {Path(dialog.table.item(row, 2).text()): row for row in range(dialog.table.rowCount())}
+                self.assertIn(recovery, rows)
+                self.assertIn(inactive, rows)
+                self.assertIn(model_dir, rows)
+                self.assertFalse(bool(dialog.table.item(rows[recovery], 0).flags() & Qt.ItemFlag.ItemIsUserCheckable))
+                self.assertIn("recuperación", dialog.table.item(rows[recovery], 5).text())
+                dialog.select_regenerable.click()
+                self.assertEqual(dialog.table.item(rows[inactive], 0).checkState(), Qt.CheckState.Checked)
+                self.assertEqual(dialog.table.item(rows[model_dir], 0).checkState(), Qt.CheckState.Unchecked)
+                self.assertFalse(dialog.table.item(rows[recovery], 0).checkState() == Qt.CheckState.Checked)
+
+                with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel) as confirm:
+                    dialog.release.click()
+                    confirm.assert_called_once()
+                self.assertTrue(inactive.exists())
+
+                dialog.table.item(rows[model_dir], 0).setCheckState(Qt.CheckState.Checked)
+                with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes) as confirm:
+                    dialog.release.click()
+                text = confirm.call_args.args[2]
+                self.assertIn(str(inactive), text)
+                self.assertIn(str(model_dir), text)
+                self.assertIn("Reinstalarlo", text)
+                wait_until(lambda: dialog.jobs.cancel is None and dialog.job_kind is None, timeout=10)
+                self.assertFalse(inactive.exists())
+                self.assertFalse(model_dir.exists())
+                self.assertTrue(recovery.is_file())
+                self.assertIn("2 liberados", dialog.summary.text())
+                self.assertEqual(dialog.table.rowCount(), 1)
+            finally:
+                dialog.reject()
+                app.processEvents()
+
     def test_component_repair_replaces_selection_and_keeps_independent_reports(self):
         from PySide6.QtCore import QSettings, QTimer
         from PySide6.QtTest import QTest

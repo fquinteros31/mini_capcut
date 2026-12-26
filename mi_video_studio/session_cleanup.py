@@ -1,6 +1,8 @@
 """Carpetas temporales de sesión con retiro verificable."""
 
+import json
 import logging
+import os
 import shutil
 from pathlib import Path
 from tempfile import mkdtemp
@@ -8,6 +10,7 @@ from tempfile import mkdtemp
 LOG = logging.getLogger(__name__)
 RETRY_SECONDS = 2.0
 RETRY_INTERVAL_MS = 40
+SESSION_MARKER = ".mvs-session.json"
 
 
 class TemporarySession:
@@ -15,6 +18,10 @@ class TemporarySession:
 
     def __init__(self, prefix):
         self.path = Path(mkdtemp(prefix=prefix))
+        try:
+            (self.path / SESSION_MARKER).write_text(json.dumps({"pid": os.getpid()}), encoding="utf-8")
+        except OSError:
+            pass
 
     @property
     def name(self):

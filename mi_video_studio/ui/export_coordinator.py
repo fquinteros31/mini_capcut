@@ -93,6 +93,9 @@ class ExportCoordinator:
 
     def _exported(self, result):
         path, encoder, requested = result
+        remember = getattr(self.parent, "_remember_export", None)
+        if callable(remember):
+            remember(path)
         label = EXPORT_ENCODERS[encoder] if encoder == requested else "CPU tras fallo de Quick Sync"
         self.show_status(f"Exportado con {label}: {path}")
 

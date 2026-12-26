@@ -4,7 +4,7 @@ Revisión del código fuente local del 14 de diciembre de 2026. El código revis
 
 ## Cómo empezar
 
-**A01–A08, B01–B08, C01–C07, D01–D07, E01–E10 y F01–F03 implementadas. Quedan pendientes la evaluación visual en movimiento de D04 y la validación con voz chilena de D05. Siguiente entrega → F04, espacio y mantenimiento sin pérdida de proyectos.**
+**A01–A08, B01–B08, C01–C07, D01–D07, E01–E10 y F01–F04 implementadas. Quedan pendientes la evaluación visual en movimiento de D04 y la validación con voz chilena de D05. Siguiente entrega → F05, diagnóstico y soporte desde el editor.**
 
 **Ajustes solicitados antes de continuar D03.** La biblioteca del proyecto permite quitar un medio en uso con confirmación y Deshacer. Los menús de medios y bloques ofrecen el acceso al recorte de personas y al chroma verde. El menú de la fila de una capa permite quitar esa capa. Una superposición añadida al final se coloca antes para que quede visible. El monitor refresca el montaje al salir del lienzo y al mover el cabezal. La línea de tiempo tiene reproducción y pausa de la edición. El atajo Esc actúa también con la ventana de video en pantalla completa. Estos ajustes amplían C02, C03 y C04 y aprovechan el chroma de D03. D04 conserva las mejoras de calidad del recorte.
 
@@ -466,11 +466,13 @@ Pasaron 14 pruebas dirigidas: seis de arranque (preparación completa, omisión 
 
 Pasaron 23 pruebas dirigidas: nueve de modelos, catálogo y seguridad de IA (incluida la prueba de pip en distribución congelada); siete de componentes y FFmpeg; y siete de interfaz de inicio y reparación. Se cubrieron archivos de tamaño correcto con contenido alterado, descarga interrumpida, dos instancias, falta de espacio, rollback por prueba mínima y activación, y reutilización offline. También se verificó `python -m scripts.maintenance inventario`. Se retiraron los temporales de cada ejecución. Quedan pendientes la regresión completa y validar descargas, reparaciones y bloqueos reales en un Windows limpio; las pruebas simuladas no certifican una instalación real.
 
-### [ ] F04 · Espacio y mantenimiento sin pérdida de proyectos
+### [x] F04 · Espacio y mantenimiento sin pérdida de proyectos
 
-Depende de A08 y F01. Añadir inventario en segundo plano por categoría, ruta, tamaño, última modificación y motivo de protección. Distinguir temporales de sesión, recuperaciones, fondos referenciables, biblioteca, modelos locales, compartidos, respaldos y exportaciones. Primera entrega solo informa.
+**Implementada el 26 de diciembre de 2026.** `storage_maintenance.py` inventaría en segundo plano temporales de sesión, recuperaciones, fondos referenciables, biblioteca, modelos locales y compartidos, respaldos, medios derivados, marca y exportaciones registradas. Cada elemento incluye categoría, ruta, tamaño, última modificación, huella, motivo de protección y aviso; los modelos opcionales locales se marcan como selección independiente con coste de reinstalación. **Más → Espacio y mantenimiento…** ofrece el inventario en `ui/storage_dialog.py`, con selección de regenerables, confirmación con la lista exacta y cancelación.
 
-Para liberar espacio, mostrar antes la lista exacta y pedir confirmación. Permitir solo elementos de propiedad conocida, inactivos y regenerables dentro de raíces administradas. Resolver rutas, rechazar enlaces, uniones y carpetas inesperadas. Nunca limpiar en bloque `.cache`, `.components`, `build` ni `dist`. Los modelos opcionales locales requieren decisión independiente y aviso del coste de reinstalación. No borrar modelos compartidos, proyectos o medios derivados por antigüedad. Probar un enlace hacia una carpeta centinela externa de prueba, otra sesión activa, cancelación y resultado parcial.
+La liberación solo admite temporales de sesión inactivos con marca, modelos locales conocidos seleccionados uno a uno y respaldos antiguos de FFmpeg. Rechaza enlaces, uniones y rutas fuera de las raíces administradas, comprueba que el elemento no cambió desde el inventario, protege sesiones activas mediante marca de proceso y evita operaciones concurrentes con un bloqueo de mantenimiento. No limpia en bloque `.cache`, `.components`, `build` ni `dist`, y mantiene protegidos proyectos, derivados, fondos referenciables, recuperaciones, biblioteca y modelos compartidos. `TemporarySession` añade una marca de sesión y las exportaciones se registran en preferencias para mostrarlas protegidas.
+
+Pasaron 10 pruebas dirigidas: cuatro nuevas de inventario, protección, enlaces y uniones, sesión activa y cancelación parcial; una nueva de interfaz con confirmación, selección independiente y resultado parcial; y regresiones de limpieza de sesiones, aislamiento Qt, lotes y resumen de exportación. Se comprobó una unión real hacia una carpeta centinela externa sin tocarla. Se retiraron los temporales de cada ejecución. Quedan pendientes la regresión completa, probar dos procesos reales y volúmenes grandes en Windows limpio, y revisar los controles en una ventana física.
 
 ### [ ] F05 · Diagnóstico y soporte desde el editor
 

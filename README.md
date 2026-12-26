@@ -26,6 +26,8 @@ El inventario de **Componentes y dependencias** usa un catálogo común y muestr
 
 Para las funciones de IA, prepara el entorno y descarga **Whisper Small** para transcripción o **PP-HumanSeg** para quitar fondos desde el mismo panel. **Whisper Base** también se puede elegir al transcribir o alinear. Después de preparar los componentes, el editor procesa los archivos sin conexión. Si abriste solo para editar, las acciones de IA muestran qué falta y permiten abrir **Componentes y dependencias** para descargar solo lo necesario; al terminar satisfactoriamente, la acción solicitada continúa.
 
+En **Más → Espacio y mantenimiento…** puedes revisar el inventario local por categoría, ruta, tamaño, última modificación y motivo de protección. Liberar espacio solo afecta elementos regenerables seleccionados; protege proyectos, medios derivados, fondos referenciables, recuperaciones, biblioteca y modelos compartidos. Los modelos locales requieren selección independiente y muestran el coste de reinstalación.
+
 ## Edición básica
 
 1. Importa o arrastra archivos. El primer video inicia el montaje. Usa **Añadir a pista de video** para incorporar más clips, o **Reemplazar clip** para cambiar el seleccionado.

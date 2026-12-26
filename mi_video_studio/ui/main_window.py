@@ -145,6 +145,8 @@ class MainWindow(QMainWindow):
                                       (self.export_button,), label="Más",
                                       extra=("Restablecer paneles", self._reset_panels))
         self.header_row.menu.addAction("Atajos de teclado…", self._show_shortcut_help)
+        self.storage_action = self.header_row.menu.addAction("Espacio y mantenimiento…",
+                                                             self.open_storage_maintenance)
         header.addWidget(self.header_row)
         main.addWidget(top)
         self.workspace_split = QSplitter(Qt.Orientation.Vertical)
@@ -458,6 +460,7 @@ class MainWindow(QMainWindow):
         self.library_button.setEnabled(not busy)
         self.components_button.setEnabled(not busy)
         self.assistant_button.setEnabled(not busy)
+        self.storage_action.setEnabled(not busy)
         self.project_menu.setEnabled(not busy)
         if self.timeline.can_edit != (not busy):
             self.timeline.can_edit = not busy
@@ -2653,8 +2656,29 @@ class MainWindow(QMainWindow):
             except OSError:
                 pass
 
+    def _remember_export(self, path):
+        try:
+            resolved = str(Path(path).resolve())
+        except OSError:
+            return
+        recent = self.settings.value("storage/exports", [], list)
+        values = [value for value in recent if isinstance(value, str) and value]
+        values = [resolved, *(value for value in values if value != resolved)]
+        self.settings.setValue("storage/exports", values[:50])
+        self.settings.sync()
+
     def _exported(self, path):
+        self._remember_export(path)
         self.statusBar().showMessage(f"Exportado: {path}")
+
+    def open_storage_maintenance(self):
+        if self.jobs.cancel is not None:
+            return
+        from .storage_dialog import StorageDialog
+
+        dialog = StorageDialog(self, self.settings)
+        dialog.exec()
+        dialog.deleteLater()
 
     def open_batch_export(self):
         if self.tools is None or self.jobs.cancel is not None:
