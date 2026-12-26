@@ -20,7 +20,7 @@ def read_waveform(tools, media, cancel):
              f"astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=Peak_level,"
              f"ametadata=mode=print:key={key}:file=-")
     report = capture([tools.ffmpeg, "-v", "error", "-nostdin", "-protocol_whitelist", "file,pipe",
-                      "-i", media.path, "-map", "0:a:0", "-af", graph, "-t", str(media.duration),
+                      "-i", media.path, "-map", f"0:a:{media.audio_index}", "-af", graph, "-t", str(media.duration),
                       "-f", "null", "-"], cancel, timeout=90)
     peaks = tuple(min(1.0, 10 ** (float(line[len(key) + 1:]) / 20))
                   for line in report.splitlines() if line.startswith(key + "="))

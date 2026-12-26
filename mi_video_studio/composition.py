@@ -107,7 +107,7 @@ def _audio_segment(filters, clip, index, label, frames, fps, volume, source_offs
         timing = f"atrim=duration={clip.source_duration:.6f}"
         if source_offset:
             timing = f"atrim=start={source_offset:.9f}:duration={clip.source_duration:.9f},asetpts=PTS-{source_offset:.9f}/TB"
-        source = (f"[{index}:a:0]{timing},"
+        source = (f"[{index}:a:{clip.media.audio_index}]{timing},"
                   f"aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,"
                   f"{tempo}volume={volume / 100},apad")
     else:

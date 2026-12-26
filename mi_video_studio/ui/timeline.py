@@ -566,7 +566,8 @@ class Timeline(QWidget):
 
     def _paint_waveform(self, painter, block, rect, start, end):
         lane, _, sound = self.audio_clips[block.index]
-        waveform = self.waveforms.get(sound.media.path) if self.waveforms is not None else None
+        waveform = (self.waveforms.get(sound.media.path, sound.media.audio_index)
+                    if self.waveforms is not None else None)
         if waveform is None:
             return
         first = max(0, math.floor((sound.source_start + start - block.start) / waveform.period))

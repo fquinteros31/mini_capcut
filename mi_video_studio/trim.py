@@ -4,7 +4,7 @@ from dataclasses import replace
 from functools import partial
 from math import isfinite
 
-from .audio_tracks import audio_items, audio_track_name, overlaps
+from .audio_tracks import AudioClip, audio_items, audio_track_name, overlaps
 from .media import MediaError
 from .overlay_geometry import cycle_phase, motion_state, overlay_span
 from .sequence import montage
@@ -97,6 +97,32 @@ def remove_blocks(edit, selection):
             tracks.append(track.with_clips(clips))
     updated = edit.with_clips(retained("video")).with_overlays(retained("overlay")).with_audio_tracks(tracks)
     return replace(updated, cues=retained("subtitle"), titles=retained("title"))
+
+
+def separate_audio(edit, index):
+    """Crea una pista de audio en la posición del clip y silencia su fuente."""
+    edit.validate()
+    if type(index) is not int or not 0 <= index < len(edit.clips):
+        raise MediaError("Selecciona un clip del video principal.")
+    clip = edit.clips[index]
+    if clip.media.still or not clip.media.has_audio:
+        raise MediaError("El clip seleccionado no tiene audio para separar.")
+    if clip.speed != 1:
+        raise MediaError("La separación de audio solo está disponible en clips a velocidad 1×.")
+    spans = montage(edit.clips, edit.fps)
+    span = spans[index]
+    if (index and spans[index - 1].overlap) or span.overlap:
+        raise MediaError("El clip participa en una transición. Separa el audio solo en cortes simples.")
+    position = span.start / edit.fps
+    duration = min(clip.duration, clip.media.duration - clip.start)
+    if duration <= 0:
+        raise MediaError("El clip no tiene un tramo de audio que se pueda separar.")
+    name = f"{clip.media.path.stem[:52]} · audio"
+    track = AudioClip(clip.media, position, duration, source_start=clip.start, volume=clip.volume, name=name)
+    clips = (*edit.clips[:index], replace(clip, volume=0), *edit.clips[index + 1:])
+    updated = edit.with_clips(clips).with_audio_tracks((*edit.audio_tracks, track))
+    updated.validate()
+    return updated, len(edit.audio_tracks)
 
 
 def _slice_overlay(layer, start, end, origin, *, fps):

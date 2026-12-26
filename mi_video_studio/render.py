@@ -281,7 +281,7 @@ def _prepare_overlay_cycles(tools, layers, window, fps, work, cancel, dimensions
                          "-c:v", "ffv1", "-threads", "2"])
         if media.has_audio:
             samples = frames * (48000 // fps)
-            args.extend(["-map", "0:a:0", "-af",
+            args.extend(["-map", f"0:a:{media.audio_index}", "-af",
                          f"aresample=48000:first_pts=0,apad=whole_len={samples},"
                          f"atrim=end_sample={samples},asetpts=N/SR/TB",
                          "-c:a", "pcm_s16le"])
@@ -413,7 +413,7 @@ def _layer_audio(filters, layer, index, span, *, fps, offset):
         trim = f"atrim=start_sample={first}:end_sample={end},asetpts=N/SR/TB"
     else:
         trim = f"atrim=duration={span:.6f}"
-    filters.append(f"[{index}:a:0]{trim},volume={layer.volume / 100},"
+    filters.append(f"[{index}:a:{layer.media.audio_index}]{trim},volume={layer.volume / 100},"
                    f"{_delayed_audio(layer.start)}[overlay_a{index}]")
     return f"overlay_a{index}"
 
@@ -464,7 +464,7 @@ def _additional_audio(args, filters, tracks, length, first_input, *, isolated=Fa
         clock_start = lead + offset
         clock = f"+{clock_start:.6f}/TB" if clock_start else ""
         reset = ",asetpts=PTS-STARTPTS" if clock_start else ""
-        filters.append(f"[{index}:a:0]atrim=start={source_start:.6f}:duration={duration:.6f},"
+        filters.append(f"[{index}:a:{sound.media.audio_index}]atrim=start={source_start:.6f}:duration={duration:.6f},"
                        f"asetpts=PTS-STARTPTS{clock},volume={volume / 100}{fades}{reset},"
                        f"{_delayed_audio(max(0, sound.start - first))}[added_audio{index}]")
         audio.append(f"added_audio{index}")
@@ -482,8 +482,12 @@ def _mix_audio(filters, audio, *, limit_single=False):
     return audio[0] if audio else None
 
 
-def extract_edit_voice(tools, edit, source, target, cancel, *, fragment=None, stereo=False):
-    """Extrae el audio de una pista o de la mezcla con los tiempos del montaje."""
+def extract_edit_voice(tools, edit, source, target, cancel, *, fragment=None, stereo=False, processed=False):
+    """Extrae el audio de una pista o de la mezcla con los tiempos del montaje.
+
+    Por defecto una pista aislada se entrega sin volumen ni fundidos para voz. Con
+    ``processed=True`` se aplican los ajustes de la fuente elegida.
+    """
     edit.validate()
     length = edit.duration
     start, end = fragment if fragment is not None else (0, length)
@@ -493,10 +497,18 @@ def extract_edit_voice(tools, edit, source, target, cancel, *, fragment=None, st
     main = source is None or mix
     if not main and (type(source) is not int or not 0 <= source < len(edit.audio_tracks)):
         raise MediaError("Selecciona una pista de audio del proyecto.")
+    effects = mix or processed
     clips = edit.clips
     layers = tuple(layer for layer in edit.overlays if layer.media.has_audio and layer.volume) if mix else ()
-    tracks = (tuple(track for track in edit.audio_tracks if not track.muted and track.volume) if mix else
-              () if main else (edit.audio_tracks[source],))
+    if mix:
+        tracks = tuple(track for track in edit.audio_tracks if not track.muted and track.volume)
+    elif main:
+        tracks = ()
+    elif processed:
+        track = edit.audio_tracks[source]
+        tracks = (replace(track, muted=False, volume=0) if track.muted else track,)
+    else:
+        tracks = (edit.audio_tracks[source],)
     # El limitador tiene memoria. Conserva su estado cerca de los bordes al escuchar solo un tramo.
     contributors = (any(clip.media.has_audio for clip in clips)
                     + sum(overlay_span(layer, length) > 0 for layer in layers)
@@ -522,7 +534,7 @@ def extract_edit_voice(tools, edit, source, target, cancel, *, fragment=None, st
     args, filters, audio = _ffmpeg(tools), [], []
     index = 0
     if main:
-        primary, index = primary_tracks(args, filters, clips, fps, use_volume=mix, spans=spans)
+        primary, index = primary_tracks(args, filters, clips, fps, use_volume=effects, spans=spans)
         if primary:
             audio.append(primary)
     window = bounds or (0, length)
@@ -535,7 +547,7 @@ def extract_edit_voice(tools, edit, source, target, cancel, *, fragment=None, st
             _layer_input(args, layer, seek=layer.source_start + offset, cycle=cycle, fps=fps, offset=offset, span=span)
             audio.append(_layer_audio(filters, layer, index, span, fps=fps, offset=offset))
             index += 1
-        audio.extend(_additional_audio(args, filters, tracks, length, index, isolated=not mix, fragment=bounds))
+        audio.extend(_additional_audio(args, filters, tracks, length, index, isolated=not effects, fragment=bounds))
         stream = _mix_audio(filters, audio, limit_single=contributors > 1)
         if stream is None and fragment is None:
             raise MediaError("La fuente elegida no contiene audio dentro del montaje.")

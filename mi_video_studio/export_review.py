@@ -1,6 +1,6 @@
 """Comprobaciones locales previas al MP4. No modifican la edición."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .audio_tracks import audio_track_name
 from .media import Cancelled, Media, MediaError, capture
@@ -125,7 +125,7 @@ def export_requirements(edit):
 
 def _source_error(use, current):
     if (use.video and (not current.has_video or current.still != use.media.still)
-            or use.audio and not current.has_audio):
+            or use.audio and (not current.has_audio or use.media.audio_index >= max(1, current.audio_streams))):
         return "El archivo ya no contiene las pistas o el tipo de imagen que usa el montaje."
     if not current.still and use.source_end > current.duration + 1e-7:
         return f"El medio solo dura {format_time(current.duration)} y el bloque necesita llegar a {format_time(use.source_end)}."
@@ -143,7 +143,7 @@ def _sample_source(tools, use, cancel):
     if use.video:
         args.extend(["-map", f"0:{use.media.video_index}"])
     if use.audio:
-        args.extend(["-map", "0:a:0"])
+        args.extend(["-map", f"0:a:{use.media.audio_index}"])
     duration = min(0.3, use.source_end - use.source_start)
     capture([*args, "-t", f"{max(0.000001, duration):.6f}", "-f", "null", "-"], cancel, timeout=15)
 
@@ -179,7 +179,10 @@ def review_export(tools, edit, cancel, *, inspected=None, sample=False):
             use, reason = failed
             errors.append(use.error(reason))
             continue
-        changed = next((use for use in uses if current != use.media), None)
+        changed = next((use for use in uses
+                        if replace(current, audio_index=use.media.audio_index)
+                        != (use.media if use.media.audio_streams
+                            else replace(use.media, audio_streams=current.audio_streams))), None)
         if changed:
             errors.append(changed.error("Los metadatos cambiaron desde que se abrió el proyecto."))
             continue

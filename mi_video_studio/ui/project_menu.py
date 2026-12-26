@@ -113,6 +113,7 @@ class ProjectMenu(QPushButton):
         self.trash_action = self.entries.addAction("Enviar proyecto a la papelera…", self.trash_project)
         self.entries.addSeparator()
         self.batch_action = self.entries.addAction("Exportar por lotes…", self.window.open_batch_export)
+        self.audio_action = self.entries.addAction("Exportar audio WAV…", self.window.export_audio)
         self.entries.addSeparator()
         self.undo_action = self.entries.addAction("Deshacer", self.undo)
         self.redo_action = self.entries.addAction("Rehacer", self.redo)
@@ -124,6 +125,8 @@ class ProjectMenu(QPushButton):
         self.recovery.setEnabled(bool(self._recovery_files()))
         self.record_history()
         self.batch_action.setEnabled(self.window.tools is not None and self.window.jobs.cancel is None)
+        self.audio_action.setEnabled(self.window.tools is not None and self.window.jobs.cancel is None
+                                     and self.window.inspector.base is not None)
         self.copy_action.setEnabled(bool(self.window.library.count()) and self.window.jobs.cancel is None)
         idle = self.window.jobs.cancel is None
         self.duplicate_action.setEnabled(idle and bool(self.path or self.window.library.count()

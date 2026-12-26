@@ -45,7 +45,8 @@ def process(request, work, cancel, progress):
     encode = [*ffmpeg, "-f", "rawvideo", "-pixel_format", "rgba", "-video_size", f"{width}x{height}",
               "-framerate", f"{fps:.8f}", "-i", "pipe:0", "-protocol_whitelist", "file,pipe", *seek_audio,
               "-i", request["path"],
-              "-map", "0:v:0", "-map", "1:a:0?", "-c:v", "libvpx-vp9", "-b:v", "0", "-crf", str(request["quality"]),
+              "-map", "0:v:0", "-map", f"1:a:{request.get('audio_index', 0)}?", "-c:v", "libvpx-vp9", "-b:v", "0",
+              "-crf", str(request["quality"]),
               "-deadline", "good", "-cpu-used", "5", "-row-mt", "1", "-threads", "3", "-filter_threads", "1",
               "-pix_fmt", "yuva420p", *audio_padding, "-c:a", "libopus", "-b:a", "128k", "-t", str(request["duration"]),
               "-map_metadata", "-1", request["output"]]

@@ -6434,3 +6434,90 @@ class InterfaceTests(unittest.TestCase):
         self.assertTrue(inspector.animation_options.isHidden())
         inspector.deleteLater()
         app.processEvents()
+
+    def test_export_audio_dialog_and_separate_audio_action(self):
+        from dataclasses import replace
+
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication, QDialog, QFileDialog
+
+        from mi_video_studio.audio_tracks import AudioClip
+        from mi_video_studio.media import Media
+        from mi_video_studio.render import Edit
+        from mi_video_studio.ui.export_audio_dialog import ExportAudioDialog
+        from mi_video_studio.ui.main_window import MainWindow
+
+        app = QApplication.instance() or QApplication([])
+        tools = Tools.detect()
+        base = Media(Path("base.mp4"), 4, 160, 90, 30, False)
+        tone = Media(Path("tono.wav"), 4, 0, 0, 0, True)
+        edit = Edit(base, 0, 2).with_audio_tracks((AudioClip(tone, 0, 2, volume=30, name="Música"),))
+        dialog = ExportAudioDialog(None, edit)
+        labels = [dialog.source.itemText(index) for index in range(dialog.source.count())]
+        self.assertEqual(labels, ["Mezcla completa", "Pista 1 · Música"])
+        self.assertIn("limitador", dialog.explanation.text())
+        dialog.source.setCurrentIndex(dialog.source.findData(0))
+        self.assertIn("volumen", dialog.explanation.text())
+        self.assertIn("fundidos", dialog.explanation.text())
+        muted = edit.with_audio_tracks((replace(edit.sound, muted=True),))
+        muted_dialog = ExportAudioDialog(None, muted)
+        muted_dialog.source.setCurrentIndex(muted_dialog.source.findData(0))
+        self.assertIn("silencio", muted_dialog.explanation.text())
+        muted_dialog.deleteLater()
+        dialog.first.setValue(0.5)
+        dialog.last.setValue(1)
+        dialog._refresh()
+        self.assertTrue(dialog.valid)
+        self.assertEqual(dialog.fragment(), (0.5, 1))
+        dialog.accept()
+        dialog.deleteLater()
+
+        with TemporaryDirectory(prefix="mvs-e05-interfaz-") as directory:
+            root = Path(directory).resolve()
+            source = root / "clip.mkv"
+            target = root / "salida.wav"
+            capture([tools.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=blue:s=160x90:r=30:d=1",
+                     "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1",
+                     "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", "-shortest", source])
+            window = MainWindow()
+            window.project_menu.checkpoints = root / "recovery"
+            window.project_menu.checkpoint = root / "recovery" / "check.mvs"
+            window.show()
+
+            def until(condition):
+                timeout = time.monotonic() + 20
+                while not condition() and time.monotonic() < timeout:
+                    QTest.qWait(30)
+                self.assertTrue(condition())
+
+            try:
+                window.import_media([str(source)])
+                until(lambda: window.inspector.base is not None and window.jobs.cancel is None)
+
+                def accept_export(audio_dialog):
+                    self.assertEqual(audio_dialog.source.currentData(), "mix")
+                    audio_dialog.first.setValue(0)
+                    audio_dialog.last.setValue(0.5)
+                    audio_dialog._refresh()
+                    audio_dialog.accept()
+                    return QDialog.DialogCode.Accepted
+
+                with patch.object(ExportAudioDialog, "exec", accept_export), \
+                        patch.object(QFileDialog, "getSaveFileName", return_value=(str(target), "")):
+                    window.export_audio()
+                    until(lambda: window.jobs.cancel is None and target.is_file())
+                self.assertAlmostEqual(tools.probe(target).duration, 0.5, delta=0.03)
+                self.assertEqual(window.inspector.clips[0].volume, 100)
+                self.assertTrue(window.separate_clip_audio(0))
+                self.assertEqual(window.inspector.clips[0].volume, 0)
+                self.assertEqual(len(window.inspector.audio_tracks), 1)
+                self.assertEqual(window.inspector.audio_tracks[0].clips[0].media.path, source.resolve())
+                window.project_menu.undo()
+                self.assertEqual(window.inspector.clips[0].volume, 100)
+                self.assertEqual(len(window.inspector.audio_tracks), 0)
+                window.project_menu.redo()
+                self.assertEqual(window.inspector.clips[0].volume, 0)
+                self.assertEqual(len(window.inspector.audio_tracks), 1)
+            finally:
+                discard_and_close(window)
+                app.processEvents()

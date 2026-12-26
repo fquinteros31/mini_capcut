@@ -107,7 +107,7 @@ def _reverse_chunk(tools, media, source, start, length, include_audio, target, c
         pixel_format = "yuv444p" if media.width % 2 or media.height % 2 else "yuv420p"
         args.extend(["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", pixel_format])
     if include_audio:
-        args.extend(["-map", "0:a:0", "-af", "areverse,asetpts=PTS-STARTPTS",
+        args.extend(["-map", f"0:a:{media.audio_index}", "-af", "areverse,asetpts=PTS-STARTPTS",
                      "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2"])
     else:
         args.append("-an")

@@ -34,6 +34,8 @@ class Media:
     video_index: int = 0
     codec: str = ""
     alpha: bool = False
+    audio_index: int = 0
+    audio_streams: int = 0
 
     @property
     def has_video(self):
@@ -69,17 +71,22 @@ class Tools:
                 return cls(*(Path(path).resolve() for path in paths))
         return None
 
-    def probe(self, source, cancel=None, *, timeout=20, formats=None):
+    def probe(self, source, cancel=None, *, timeout=20, formats=None, audio_index=0):
+        if type(audio_index) is not int or audio_index < 0:
+            raise MediaError("El índice del flujo de audio no es válido.")
         path = Path(source).resolve(strict=True)
         demuxers = ["-format_whitelist", formats] if formats is not None else []
         output = capture([self.ffprobe, "-v", "error", "-protocol_whitelist", "file,pipe",
                           *demuxers, "-show_format", "-show_streams", "-of", "json", path], cancel, timeout=timeout)
         data = json.loads(output)
         streams = data.get("streams", [])
+        audio_streams = [stream for stream in streams if stream.get("codec_type") == "audio"]
+        if audio_index and audio_index >= len(audio_streams):
+            raise MediaError("El archivo no contiene ese flujo de audio.")
         video = next((s for s in streams if s.get("codec_type") == "video"
                       and not s.get("disposition", {}).get("attached_pic")), None) or {}
         info = data.get("format", {})
-        audio = any(s.get("codec_type") == "audio" for s in streams)
+        audio = bool(audio_streams)
         duration = positive(info.get("duration")) or positive(video.get("duration"))
         still = bool(video) and not duration and not audio and path.suffix.lower() in {
             ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"
@@ -99,7 +106,7 @@ class Tools:
         alpha = video.get("tags", {}).get("alpha_mode") == "1" or pixel_format.startswith(
             ("yuva", "gbrap", "rgba", "bgra", "argb", "abgr", "ya"))
         return Media(path, duration, width, height, fps, audio, still, video.get("index", 0),
-                     video.get("codec_name", ""), alpha)
+                     video.get("codec_name", ""), alpha, audio_index if audio else 0, len(audio_streams))
 
     def verify(self, cancel=None, *, timeout=30):
         from tempfile import TemporaryDirectory

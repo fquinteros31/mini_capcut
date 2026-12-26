@@ -4,7 +4,7 @@ Revisión del código fuente local del 14 de diciembre de 2026. El código revis
 
 ## Cómo empezar
 
-**A01–A08, B01–B08, C01–C07, D01–D07 y E01–E04 implementadas. Quedan pendientes la evaluación visual en movimiento de D04 y la validación con voz chilena de D05. Siguiente entrega → E05, extraer y organizar audio.**
+**A01–A08, B01–B08, C01–C07, D01–D07 y E01–E05 implementadas. Quedan pendientes la evaluación visual en movimiento de D04 y la validación con voz chilena de D05. Siguiente entrega → E06, niveles, normalización y reducción de ruido.**
 
 **Ajustes solicitados antes de continuar D03.** La biblioteca del proyecto permite quitar un medio en uso con confirmación y Deshacer. Los menús de medios y bloques ofrecen el acceso al recorte de personas y al chroma verde. El menú de la fila de una capa permite quitar esa capa. Una superposición añadida al final se coloca antes para que quede visible. El monitor refresca el montaje al salir del lienzo y al mover el cabezal. La línea de tiempo tiene reproducción y pausa de la edición. El atajo Esc actúa también con la ventana de video en pantalla completa. Estos ajustes amplían C02, C03 y C04 y aprovechan el chroma de D03. D04 conserva las mejoras de calidad del recorte.
 
@@ -387,9 +387,15 @@ Se verificaron cinco pruebas nuevas de derivados, ocho de secuencia, 25 de proye
 
 Pasaron 94 pruebas dirigidas: cinco nuevas de efectos y movimiento más 25 de proyectos, 11 de recorte, ocho de secuencia, cinco de derivados, 38 de exportación y dos casos de interfaz con Qt sin pantalla y FFmpeg local. Se compararon inicio, centro, final, cruce de transición y tramo desplazado con el MP4; las imágenes sin animación conservaron la geometría idéntica. Queda pendiente la regresión completa, probar animación con capas de video, transparencia o chroma combinados, y revisar los controles en una ventana física.
 
-### [ ] E05 · Extraer y organizar audio
+### [x] E05 · Extraer y organizar audio
 
-Reutilizar `render.extract_edit_voice` para exportar WAV estéreo sin pasar por el formato mono de Whisper. Permitir elegir pista, mezcla e intervalo y explicar si se incluyen ajustes. Añadir «Separar audio del clip» como operación atómica que cree una parte en la posición correcta y silencie la fuente para impedir duplicación. Primero limitar la separación a cortes simples, avisar ante transiciones hasta soportar sus fundidos equivalentes. Si hay varios flujos de audio en el archivo, extender `Tools.probe` para enumerarlos y seleccionar el índice. Mantener el primer flujo por defecto y usar el mismo en render, ondas y voz. Probar dos tonos por flujo, silencio, foto, pista bloqueada y retirada de una parte.
+**Implementada y verificada el 26 de diciembre de 2026.** `audio_export.py` reutiliza `render.extract_edit_voice` con `stereo=True` y `processed=True` para publicar un WAV estéreo de 48 kHz en un temporal vecino verificado y proteger los originales. **Proyecto → Exportar audio WAV…** permite elegir mezcla completa, video principal o una pista, y un intervalo con tiempos o marcadores; el diálogo explica qué ajustes incluye cada fuente.
+
+**Separar audio del clip** en el menú de un clip principal crea una pista de audio nueva con el tramo en su posición exacta y el volumen del clip, y silencia la fuente para impedir la duplicación. Es una operación atómica con Deshacer; rechaza fotos, clips sin audio, transiciones y velocidades distintas de 1×, y conserva intactas las pistas existentes, incluidas las bloqueadas.
+
+`Tools.probe` acepta `audio_index`, enumera los flujos de audio en `audio_streams` y conserva el primero por defecto. El índice elegido se usa en la composición, la vista previa y el MP4, `extract_edit_voice`, las ondas, la voz, el recorte de fondo, la secuencia PNG, la revisión de exportación y la inversión de clips.
+
+Pasaron 90 pruebas dirigidas: tres nuevas de exportación y separación de audio, una de interfaz con Qt sin pantalla al 125 % y FFmpeg local, y las regresiones de audio, revisión de exportación, secuencia PNG, derivados, proyectos, exportación y transferencia de biblioteca. Se verificaron dos tonos por flujo con volumen distinto, render y voz con el flujo seleccionado, WAV por intervalo con volumen, fundido, silencio y cancelación, protección de originales, separación con pista bloqueada y retirada posterior de la parte. Queda pendiente la regresión completa, exponer el selector de flujos en la interfaz y persistir esa elección al reabrir el proyecto.
 
 ### [ ] E06 · Niveles, normalización y reducción de ruido
 

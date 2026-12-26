@@ -108,7 +108,7 @@ def _verify_frames(folder, media, cancel):
 def _audio(tools, media, images, length, cancel):
     target = images / AUDIO_NAME
     capture([tools.ffmpeg, "-hide_banner", "-v", "error", "-nostdin", "-n", "-protocol_whitelist", "file,pipe",
-             "-i", media.path, "-map", "0:a:0", "-vn", "-af", "aresample=first_pts=0,apad",
+             "-i", media.path, "-map", f"0:a:{media.audio_index}", "-vn", "-af", "aresample=first_pts=0,apad",
              "-c:a", "pcm_s16le", "-rf64", "auto", "-t", f"{length:.9f}", target], cancel)
     result = tools.probe(target, cancel)
     if not result.has_audio or result.has_video or abs(result.duration - length) > 0.01:

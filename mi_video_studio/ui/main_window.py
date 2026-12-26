@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QAbstractButton, QAbstractItemView, QAbstractSlid
 from .. import APP_NAME
 from ..ai_runtime import (LANGUAGES, ai_available, install_ai, persist_matte, remove_background,
                           save_transparent, speech_sources, subtitles_from_audio, verify_ai)
+from ..audio_export import export_wav
 from ..audio_tracks import AudioPart, audio_index, audio_items, audio_track_name, available_start
 from ..block_copy import copy_blocks, paste_blocks
 from ..components import VERSION, install_ffmpeg, verify_ffmpeg
@@ -30,13 +31,14 @@ from ..projects import Project, referenced_paths
 from ..render import AudioClip, H264Encoder, Overlay, caption_frame_time, export_mp4, frame_time
 from ..sequence import ClipLook, ClipTransform, VideoClip, clip_at, montage, prepare_video_replacement, reorder_group, split_clips
 from ..subtitles import CaptionStyle, format_time
-from ..trim import cut_at_head, move_blocks, remove_blocks, shift_caption, split_audio_at
+from ..trim import cut_at_head, move_blocks, remove_blocks, separate_audio, shift_caption, split_audio_at
 from .audio_mixer import AudioMixer
 from .dialogs import AlignmentReviewDialog, CaptionDialog, SpeechDialog, SpeechDraft
 from .brand_dictionary import edit_dictionary, review_dictionary
 from .clip_dialog import ClipDialog
 from .components_dialog import MODEL_ACTIONS, ComponentAction, ComponentsDialog
 from .derived_dialogs import FreezeDialog, ReverseDialog
+from .export_audio_dialog import ExportAudioDialog
 from .export_coordinator import ExportCoordinator
 from .export_dialog import ExportSummaryDialog
 from .export_profiles import ExportProfiles
@@ -2040,6 +2042,8 @@ class MainWindow(QMainWindow):
             freeze.setEnabled(self.tools is not None and not clip.media.still)
             reverse = menu.addAction("Invertir clip…", lambda: self.reverse_clip(index))
             reverse.setEnabled(self.tools is not None and not clip.media.still)
+            separate = menu.addAction("Separar audio del clip", lambda: self.separate_clip_audio(index))
+            separate.setEnabled(not clip.media.still and clip.media.has_audio)
             self._background_actions(menu, clip.media)
         elif track == "overlay":
             menu.addAction("Editar sobre el video", lambda: self.toggle_layer_canvas(True))
@@ -2414,6 +2418,61 @@ class MainWindow(QMainWindow):
             return
         self.run_job("Guardando video transparente…",
                      lambda cancel, progress: save_transparent(media, target, overwrite, cancel, progress), self._exported)
+
+    def export_audio(self):
+        if self.jobs.cancel is not None or self.tools is None or not self.inspector.clips:
+            return
+        self.preview.player.pause()
+        edit = self.snapshot_edit()
+        dialog = ExportAudioDialog(self, edit, self.timeline.time, self.timeline.markers)
+        accepted = dialog.exec()
+        source = dialog.source_value if accepted else None
+        fragment = dialog.fragment() if accepted else None
+        dialog.deleteLater()
+        if not accepted:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Exportar audio WAV", "audio.wav", "Audio WAV (*.wav)",
+                                               options=QFileDialog.Option.DontConfirmOverwrite)
+        if not path:
+            return
+        target = Path(path)
+        if target.suffix.lower() != ".wav":
+            target = target.with_suffix(".wav")
+        try:
+            protect_sources(target, self.sources)
+        except (MediaError, OSError) as error:
+            QMessageBox.warning(self, "Exportar audio WAV", str(error))
+            return
+        overwrite = target.exists()
+        if overwrite and QMessageBox.question(
+                self, "Reemplazar archivo", f"¿Reemplazar {target.name}?") != QMessageBox.StandardButton.Yes:
+            return
+        tools, protected = self.tools, tuple(self.sources)
+        self.run_job("Exportando audio WAV…",
+                     lambda cancel, progress: export_wav(tools, edit, source, target, cancel, progress,
+                                                         fragment=fragment, overwrite=overwrite,
+                                                         protected=protected),
+                     lambda result: self.statusBar().showMessage(f"Audio exportado: {result}"))
+
+    def separate_clip_audio(self, index=None):
+        if self.jobs.cancel is not None or not self.inspector.clips:
+            return False
+        index = self.inspector.clip_index if index is None else index
+        project = self.project_snapshot()
+        try:
+            updated, lane = separate_audio(project.edit, index)
+        except MediaError as error:
+            self.statusBar().showMessage(str(error), 6000)
+            return False
+        position = self.timeline.time
+        self.preview.player.pause()
+        self.project_menu.record_history()
+        self.restore_project(replace(project, edit=updated), keep_timeline_view=True)
+        self.select_audio(lane, 0)
+        self.seek_timeline(min(position, updated.duration))
+        self.statusBar().showMessage("Audio separado a una pista nueva y clip original silenciado. "
+                                     "Ctrl+Z para deshacer.", 5000)
+        return True
 
     def export_png(self):
         media, tools = self.selected_media(), self.tools

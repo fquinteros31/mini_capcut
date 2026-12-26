@@ -29,14 +29,15 @@ class Waveforms(QObject):
         self.pending = {}
         self.media = {}
         if tools is not None:
-            sources = {part.media.path: part.media for track in tracks for part in track.clips}
-            for path, media in sources.items():
+            sources = {(part.media.path, part.media.audio_index): part.media
+                       for track in tracks for part in track.clips}
+            for (path, audio_index), media in sources.items():
                 try:
                     stamp = file_signature(path.stat())
                 except OSError:
                     continue
-                key = (tools, path, stamp)
-                self.media[path] = key
+                key = (tools, path, audio_index, stamp)
+                self.media[(path, audio_index)] = key
                 if key in self.cache:
                     self.cache.move_to_end(key)
                 elif key != self.loading or self.jobs.cancel.is_set():
@@ -47,8 +48,8 @@ class Waveforms(QObject):
             self.changed.emit()
         self._start()
 
-    def get(self, path):
-        return self.cache.get(self.media.get(path))
+    def get(self, path, audio_index=0):
+        return self.cache.get(self.media.get((path, audio_index)))
 
     def _start(self):
         if self.jobs.cancel is not None or not self.pending or self.stopping:
