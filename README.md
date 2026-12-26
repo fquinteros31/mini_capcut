@@ -22,6 +22,8 @@ Cuando falta algún componente al abrir la aplicación, **Preparar Mi Video Stud
 
 **Reparar FFmpeg** valida la copia nueva antes de activarla y guarda la anterior como respaldo. **Verificar modelo** comprueba los archivos de Whisper o PP-HumanSeg con sus huellas locales sin descargar datos.
 
+El inventario de **Componentes y dependencias** usa un catálogo común y muestra el estado (Pendiente, Incompleto, Detectado por tamaño, Verificado, Dañado o En uso), la ubicación local o vinculada, la categoría, la versión o revisión, la licencia registrada, el espacio requerido, las capacidades, las acciones disponibles y la fecha de la última prueba. Las reparaciones comprueban el espacio libre, bloquean operaciones concurrentes sobre el mismo componente, preparan y verifican un conjunto aparte antes de activarlo y conservan el conjunto anterior hasta confirmar. Nunca escriben en una carpeta de modelos vinculada.
+
 Para las funciones de IA, prepara el entorno y descarga **Whisper Small** para transcripción o **PP-HumanSeg** para quitar fondos desde el mismo panel. **Whisper Base** también se puede elegir al transcribir o alinear. Después de preparar los componentes, el editor procesa los archivos sin conexión. Si abriste solo para editar, las acciones de IA muestran qué falta y permiten abrir **Componentes y dependencias** para descargar solo lo necesario; al terminar satisfactoriamente, la acción solicitada continúa.
 
 ## Edición básica

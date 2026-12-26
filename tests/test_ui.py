@@ -6017,10 +6017,16 @@ class InterfaceTests(QtWindowTestCase):
             pending.remove(model)
             progress(100)
 
+        def presence(model, directory):
+            if model in pending:
+                return 0, 0, False, False, 0
+            total = sum(file.size for file in model.files)
+            return len(model.files), len(model.files), True, False, total
+
         try:
-            with patch("mi_video_studio.ui.setup_dialog.ai_available", return_value=True), \
-                    patch.object(window, "_detect_tools", return_value=Tools(Path("ffmpeg.exe"), Path("ffprobe.exe"))), \
-                    patch.object(Model, "available", lambda model: model not in pending), \
+            with patch("mi_video_studio.ai_runtime.ai_available", return_value=True), \
+                    patch.object(window, "_detect_tools", return_value=self.fake_tools()), \
+                    patch("mi_video_studio.component_catalog._model_presence", side_effect=presence), \
                     patch("mi_video_studio.ui.setup_dialog.install_model", side_effect=install):
                 setup = SetupDialog(window)
                 setup.show()
@@ -6063,7 +6069,7 @@ class InterfaceTests(QtWindowTestCase):
                 self.assertFalse(entry.startup(window))
 
             def accept_basic(dialog):
-                dialog.window.tools = Tools(Path("ffmpeg.exe"), Path("ffprobe.exe"))
+                dialog.window.tools = self.fake_tools()
                 dialog.basic_mode = True
                 return 1
 
@@ -6085,17 +6091,17 @@ class InterfaceTests(QtWindowTestCase):
 
         app = QApplication.instance() or QApplication([])
         window = MainWindow()
-        fake_tools = Tools(Path("ffmpeg.exe"), Path("ffprobe.exe"))
+        fake_tools = self.fake_tools()
 
         def forbidden(*_args, **_kwargs):
             raise AssertionError("El modo básico no debe descargar componentes")
 
         try:
-            with patch("mi_video_studio.ui.setup_dialog.ai_available", return_value=False), \
+            with patch("mi_video_studio.ai_runtime.ai_available", return_value=False), \
                     patch("mi_video_studio.ui.setup_dialog.install_ai", side_effect=forbidden), \
                     patch("mi_video_studio.ui.setup_dialog.install_ffmpeg", side_effect=forbidden), \
                     patch("mi_video_studio.ui.setup_dialog.install_model", side_effect=forbidden), \
-                    patch.object(Model, "available", return_value=False), \
+                    patch("mi_video_studio.component_catalog._model_presence", return_value=(0, 0, False, False, 0)), \
                     patch.object(window, "_detect_tools", return_value=fake_tools):
                 setup = SetupDialog(window)
                 setup.show()
@@ -6129,8 +6135,8 @@ class InterfaceTests(QtWindowTestCase):
         app = QApplication.instance() or QApplication([])
         window = MainWindow()
         try:
-            with patch("mi_video_studio.ui.setup_dialog.ai_available", return_value=False), \
-                    patch.object(Model, "available", return_value=False), \
+            with patch("mi_video_studio.ai_runtime.ai_available", return_value=False), \
+                    patch("mi_video_studio.component_catalog._model_presence", return_value=(0, 0, False, False, 0)), \
                     patch.object(window, "_detect_tools", return_value=None):
                 setup = SetupDialog(window)
                 setup.show()
@@ -6167,10 +6173,16 @@ class InterfaceTests(QtWindowTestCase):
             cancelled.append(model)
             raise Cancelled("Instalación cancelada.")
 
+        def presence(model, directory):
+            if model in pending:
+                return 0, 0, False, False, 0
+            total = sum(file.size for file in model.files)
+            return len(model.files), len(model.files), True, False, total
+
         try:
-            with patch("mi_video_studio.ui.setup_dialog.ai_available", return_value=True), \
-                    patch.object(window, "_detect_tools", return_value=Tools(Path("ffmpeg.exe"), Path("ffprobe.exe"))), \
-                    patch.object(Model, "available", lambda model: model not in pending), \
+            with patch("mi_video_studio.ai_runtime.ai_available", return_value=True), \
+                    patch.object(window, "_detect_tools", return_value=self.fake_tools()), \
+                    patch("mi_video_studio.component_catalog._model_presence", side_effect=presence), \
                     patch("mi_video_studio.ui.setup_dialog.install_model", side_effect=slow_install):
                 setup = SetupDialog(window)
                 setup.show()
@@ -6208,8 +6220,11 @@ class InterfaceTests(QtWindowTestCase):
         def available(model):
             return ready[0] if model is WHISPER else False
 
-        def location(model):
-            return Path("modelo-whisper-de-prueba") if model is WHISPER else None
+        def presence(model, directory):
+            if model is WHISPER:
+                total = sum(file.size for file in model.files)
+                return len(model.files), len(model.files), True, False, total
+            return 0, 0, False, False, 0
 
         def repair(model, cancel, progress):
             self.assertIs(model, WHISPER)
@@ -6238,9 +6253,9 @@ class InterfaceTests(QtWindowTestCase):
             with patch("mi_video_studio.ui.main_window.ai_available", return_value=True), \
                     patch("mi_video_studio.ui.components_dialog.ai_available", return_value=True), \
                     patch("mi_video_studio.ui.main_window.install_model", side_effect=repair) as install, \
-                    patch.object(window, "_detect_tools", return_value=Tools(Path("ffmpeg.exe"), Path("ffprobe.exe"))), \
+                    patch.object(window, "_detect_tools", return_value=self.fake_tools()), \
                     patch.object(Model, "available", available), \
-                    patch.object(Model, "available_directory", location):
+                    patch("mi_video_studio.component_catalog._model_presence", side_effect=presence):
                 QTimer.singleShot(0, click_message)
                 self.assertTrue(window._ready_for_ai(WHISPER))
                 install.assert_called_once()
@@ -6404,18 +6419,33 @@ class InterfaceTests(QtWindowTestCase):
                     with patch("mi_video_studio.ui.main_window.install_ffmpeg", side_effect=repair):
                         open_and_click("Reparar FFmpeg…")
                     self.assertTrue(any("copia administrada está incompleta" in label for label in seen))
+                    combined = "\n".join(seen)
+                    for marker in ("Estado:", "Ubicación:", "Categoría:", "Versión:", "Licencia registrada:",
+                                   "Espacio requerido:", "Capacidades:", "Acciones:", "Última prueba:"):
+                        self.assertIn(marker, combined)
                     self.assertEqual(window.tools.ffmpeg.parent, managed)
                     self.assertFalse(window.settings.contains("ffmpeg_folder"))
                     self.assertTrue((external / "ffprobe.exe").is_file())
 
                     with patch("mi_video_studio.ui.main_window.verify_ffmpeg", return_value="FFmpeg verificado."):
                         open_and_click("Verificar")
+                    def presence(model, directory):
+                        total = sum(file.size for file in model.files)
+                        return len(model.files), len(model.files), True, False, total
+
                     with patch.object(Model, "available", return_value=True), \
+                            patch("mi_video_studio.component_catalog._model_presence", side_effect=presence), \
                             patch("mi_video_studio.ui.main_window.check_model") as verify_model:
                         open_and_click("Verificar modelo")
                     self.assertEqual(verify_model.call_args.args[0], WHISPER)
                     self.assertEqual(window.component_reports["ffmpeg"], "FFmpeg verificado.")
                     self.assertIn("huellas coinciden", window.component_reports["whisper"])
+                    open_and_click("Cerrar")
+                    combined = "\n".join(seen)
+                    self.assertIn("Estado: Verificado", combined)
+                    last_lines = [line for line in combined.splitlines() if line.startswith("Última prueba:")]
+                    self.assertTrue(last_lines)
+                    self.assertTrue(any("sin registrar" not in line for line in last_lines), last_lines)
                 finally:
                     discard_and_close(window)
                     app.processEvents()

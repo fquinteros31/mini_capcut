@@ -1,6 +1,7 @@
 """Instalación local y verificable de los componentes esenciales."""
 
 import hashlib
+import logging
 import os
 import zipfile
 from contextlib import contextmanager
@@ -11,6 +12,7 @@ from uuid import uuid4
 
 from .media import Cancelled, MediaError, Tools, capture, managed_ffmpeg_paths
 
+LOG = logging.getLogger(__name__)
 VERSION = "9.1"
 ARCHIVE = f"ffmpeg-{VERSION}-essentials_build"
 URL = f"https://github.com/GyanD/codexffmpeg/releases/download/{VERSION}/{ARCHIVE}.zip"
@@ -18,17 +20,33 @@ SHA256 = "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd"
 
 
 def verify_ffmpeg(tools, cancel):
-    versions = []
-    for binary in (tools.ffmpeg, tools.ffprobe):
-        output = capture([binary, "-version"], cancel).splitlines()
-        if not output:
-            raise MediaError(f"No se pudo leer la versión de {binary.name}.")
-        versions.append(output[0].split(" Copyright")[0])
-    has_ass = tools.verify(cancel)
-    return f"{versions[0]}\n{versions[1]}\n" + (
-        "Codificación, decodificación y subtítulos ASS comprobados."
-        if has_ass else "Codificación y decodificación correctas. Falta el filtro ASS para subtítulos."
-    )
+    from .component_catalog import ComponentStatus, record_result
+    try:
+        versions = []
+        for binary in (tools.ffmpeg, tools.ffprobe):
+            output = capture([binary, "-version"], cancel).splitlines()
+            if not output:
+                raise MediaError(f"No se pudo leer la versión de {binary.name}.")
+            versions.append(output[0].split(" Copyright")[0])
+        has_ass = tools.verify(cancel)
+        message = f"{versions[0]}\n{versions[1]}\n" + (
+            "Codificación, decodificación y subtítulos ASS comprobados."
+            if has_ass else "Codificación y decodificación correctas. Falta el filtro ASS para subtítulos."
+        )
+    except Cancelled:
+        raise
+    except (MediaError, OSError) as error:
+        try:
+            record_result("ffmpeg", ComponentStatus.DAMAGED, str(error), tools=tools,
+                          location=tools.ffmpeg.parent)
+        except OSError as state_error:
+            LOG.warning("No se pudo guardar la última prueba de FFmpeg: %s", state_error)
+        raise
+    try:
+        record_result("ffmpeg", ComponentStatus.VERIFIED, message, tools=tools, location=tools.ffmpeg.parent)
+    except OSError as error:
+        LOG.warning("No se pudo guardar la última prueba de FFmpeg: %s", error)
+    return message
 
 
 @contextmanager
@@ -44,14 +62,17 @@ def component_lock(path, label):
 
 
 def install_ffmpeg(cancel, progress, *, repair=False):
+    from .component_catalog import (ComponentStatus, component_lock, ensure_free_space, get_component,
+                                    record_result)
     if os.name != "nt" or os.environ.get("PROCESSOR_ARCHITECTURE", "").upper() != "AMD64":
         raise MediaError("Esta descarga corresponde a Windows x64.")
     destination, backup = managed_ffmpeg_paths()
     root = destination.parent
     root.mkdir(parents=True, exist_ok=True)
-    with component_lock(root / "ffmpeg.lock", "FFmpeg"):
+    with component_lock("ffmpeg", "FFmpeg", root=root):
         if not repair and (destination.exists() or backup.exists()):
             raise MediaError("Ya existe una copia administrada. Usa Reparar FFmpeg en Componentes y dependencias.")
+        ensure_free_space(root, get_component("ffmpeg").required_bytes, "FFmpeg y FFprobe")
         with TemporaryDirectory(dir=root, prefix="staging-ffmpeg-") as temporary:
             package = _stage_ffmpeg(Path(temporary), cancel, progress)
             if cancel.is_set():
@@ -68,7 +89,13 @@ def install_ffmpeg(cancel, progress, *, repair=False):
                 raise
     progress(100)
     bin_dir = destination.resolve() / "bin"
-    return Tools(bin_dir / "ffmpeg.exe", bin_dir / "ffprobe.exe")
+    result = Tools(bin_dir / "ffmpeg.exe", bin_dir / "ffprobe.exe")
+    try:
+        record_result("ffmpeg", ComponentStatus.VERIFIED, "Paquete FFmpeg activo y verificado.",
+                      tools=result, location=bin_dir)
+    except OSError as error:
+        LOG.warning("No se pudo guardar la última prueba de FFmpeg: %s", error)
+    return result
 
 
 def _stage_ffmpeg(directory, cancel, progress):

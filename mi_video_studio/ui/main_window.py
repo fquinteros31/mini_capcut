@@ -1,3 +1,4 @@
+import logging
 import math
 from dataclasses import replace
 from functools import partial
@@ -14,6 +15,7 @@ from PySide6.QtWidgets import (QAbstractButton, QAbstractItemView, QAbstractSlid
 from .. import APP_NAME, brand_profiles
 from ..ai_runtime import (LANGUAGES, ai_available, install_ai, persist_matte, remove_background,
                           save_transparent, speech_sources, subtitles_from_audio, verify_ai)
+from ..component_catalog import ComponentStatus, record_result
 from ..audio_export import export_wav
 from ..audio_tracks import AudioPart, audio_index, audio_items, audio_track_name, available_start
 from ..block_copy import copy_blocks, paste_blocks
@@ -2721,7 +2723,14 @@ class MainWindow(QMainWindow):
     def _manage_model(self, model, key, verify_requested):
         if verify_requested:
             def verify(cancel, progress):
-                check_model(model, cancel)
+                try:
+                    check_model(model, cancel)
+                except (MediaError, OSError) as error:
+                    try:
+                        record_result(key, ComponentStatus.DAMAGED, str(error))
+                    except OSError:
+                        logging.warning("No se pudo guardar la última prueba de %s", model.label, exc_info=True)
+                    raise
                 progress(100)
                 return f"{model.label} verificado. Las huellas coinciden."
 
@@ -2736,6 +2745,10 @@ class MainWindow(QMainWindow):
 
     def _component_result(self, key, result):
         self.component_reports[key] = result
+        try:
+            record_result(key, ComponentStatus.VERIFIED, result, tools=self.tools if key == "ffmpeg" else None)
+        except (OSError, KeyError, ValueError):
+            logging.warning("No se pudo guardar la última prueba de %s", key, exc_info=True)
         self.statusBar().showMessage(result.splitlines()[-1])
 
     def _installed(self, tools):

@@ -17,7 +17,7 @@
 
 En la versión instalada, la ruta del componente interno es `%LOCALAPPDATA%\MiVideoStudio\components`. Guarda los proyectos y sus medios en carpetas propias.
 
-El panel conserva los resultados de cada componente durante la sesión. Las reparaciones sucesivas guardan los respaldos anteriores en carpetas con nombres que empiezan por `ffmpeg-respaldo-`. Esos respaldos ocupan espacio extra.
+El panel conserva los resultados de cada componente durante la sesión. Las reparaciones sucesivas guardan los respaldos anteriores en carpetas con nombres que empiezan por `ffmpeg-respaldo-`. Esos respaldos ocupan espacio extra. El inventario de **Componentes y dependencias** muestra estado (Pendiente, Incompleto, Detectado por tamaño, Verificado, Dañado o En uso), ubicación local o vinculada, categoría, versión o revisión, licencia registrada, espacio requerido, capacidades, acciones y última prueba con su fecha. Las reparaciones de modelos se preparan y verifican en una carpeta aparte, comprueban espacio libre y bloqueo concurrente, y conservan el conjunto anterior hasta confirmar sin escribir en una carpeta vinculada.
 
 ## Inventario de dependencias
 
@@ -26,7 +26,7 @@ El panel conserva los resultados de cada componente durante la sesión. Las repa
 | CPython x64 y PySide6 | 3.12.10 y 6.8.3 | Incluidos en el instalador y el portable. |
 | FFmpeg y FFprobe | 9.1, compilación Gyan Essentials | Descarga desde el editor o selección manual de una carpeta compatible. |
 | Faster Whisper, CTranslate2 y ONNX Runtime | 1.2.1, 4.6.0 y 1.23.2 | Incluidos en el motor de IA autónomo. |
-| Whisper Small, Whisper Base y PP-HumanSeg | Revisiones y huellas en `mi_video_studio/models.py` | Descargas independientes que se usan localmente. Ambos modelos de Whisper son multilingües. |
+| Whisper Small, Whisper Base, Whisper Tiny, Whisper Medium y PP-HumanSeg | Revisiones y huellas en `mi_video_studio/models.py` y el catálogo común | Descargas independientes que se usan localmente. Los modelos Whisper son multilingües. |
 | PyInstaller y NSIS | 6.19.0 y 3.12 | Herramientas para construir en el entorno de desarrollo. |
 | ReportLab | Disponible en el Python de documentación | Genera los dos PDF. |
 

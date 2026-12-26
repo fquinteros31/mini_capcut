@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 import math
 import os
 import sys
@@ -24,6 +25,7 @@ from .speech import MAX_ALIGNMENT, MIN_ALIGNMENT
 from .subtitles import Cue, Word, format_time
 
 APP_ROOT = Path(__file__).resolve().parents[1]
+LOG = logging.getLogger(__name__)
 LANGUAGES = {"Automático": None, "Español": "es", "Inglés": "en", "Portugués": "pt"}
 MODES = {"Rápido": (480, 24, 36), "Equilibrado": (720, 30, 30), "Alta calidad": (1080, 60, 24)}
 
@@ -50,27 +52,57 @@ def ai_available():
         return False
 
 
+def _ai_location():
+    worker = packaged_worker()
+    if worker is not None and worker.is_file():
+        return worker.parent
+    return ai_python().parent.parent
+
+
 def install_ai(cancel, progress):
+    from .component_catalog import ComponentStatus, component_lock, ensure_free_space, get_component, record_result
     if getattr(sys, "frozen", False):
         raise MediaError("Esta compilación requiere un entorno de IA externo preparado para la aplicación.")
     python = ai_python()
     root = python.parent.parent
     root.parent.mkdir(parents=True, exist_ok=True)
-    base = sys._base_executable
-    if not python.is_file():
-        capture([base, "-m", "venv", "--without-pip", root], cancel)
-    progress(10)
-    with TemporaryDirectory(dir=root.parent, prefix="pip-") as work:
-        env = dict(os.environ, TMP=work, TEMP=work, TMPDIR=work)
-        capture([base, "-m", "pip", "--python", root, "--isolated", "--disable-pip-version-check",
-                 "--no-cache-dir", "install", "--retries", "1", "--timeout", "20",
-                 "--index-url", "https://pypi.org/simple", "--only-binary=:all:",
-                 "-r", APP_ROOT / "requirements-ai.txt"], cancel, env=env)
-    return verify_ai(cancel, progress)
+    with component_lock("ia", "Motor de IA local", root=root.parent):
+        ensure_free_space(root.parent, get_component("ia").required_bytes, "Motor de IA local")
+        base = sys._base_executable
+        if not python.is_file():
+            capture([base, "-m", "venv", "--without-pip", root], cancel)
+        progress(10)
+        with TemporaryDirectory(dir=root.parent, prefix="pip-") as work:
+            env = dict(os.environ, TMP=work, TEMP=work, TMPDIR=work)
+            capture([base, "-m", "pip", "--python", root, "--isolated", "--disable-pip-version-check",
+                     "--no-cache-dir", "install", "--retries", "1", "--timeout", "20",
+                     "--index-url", "https://pypi.org/simple", "--only-binary=:all:",
+                     "-r", APP_ROOT / "requirements-ai.txt"], cancel, env=env)
+        message = verify_ai(cancel, progress)
+        try:
+            record_result("ia", ComponentStatus.VERIFIED, message, location=_ai_location())
+        except OSError as error:
+            LOG.warning("No se pudo guardar la última prueba del motor de IA: %s", error)
+        return message
 
 
 def verify_ai(cancel, progress):
-    return _run({"operation": "verify"}, cancel, progress)["message"]
+    from .component_catalog import ComponentStatus, record_result
+    try:
+        message = _run({"operation": "verify"}, cancel, progress)["message"]
+    except Cancelled:
+        raise
+    except (MediaError, OSError) as error:
+        try:
+            record_result("ia", ComponentStatus.DAMAGED, str(error), location=_ai_location())
+        except OSError as state_error:
+            LOG.warning("No se pudo guardar la última prueba del motor de IA: %s", state_error)
+        raise
+    try:
+        record_result("ia", ComponentStatus.VERIFIED, message, location=_ai_location())
+    except OSError as error:
+        LOG.warning("No se pudo guardar la última prueba del motor de IA: %s", error)
+    return message
 
 
 def speech_sources(edit):

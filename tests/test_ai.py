@@ -148,6 +148,11 @@ class LocalAITests(unittest.TestCase):
         if cls.tools is None:
             raise RuntimeError("Se necesita FFmpeg para la prueba de integración de IA.")
         cls.fixtures = Path(os.getenv("MVS_TEST_FIXTURES", ".cache/ai-fixtures"))
+        catalog = TemporaryDirectory(prefix="mvs-ai-catalogo-")
+        cls.addClassCleanup(catalog.cleanup)
+        catalog_patch = patch("mi_video_studio.component_catalog.components_root", return_value=Path(catalog.name))
+        catalog_patch.start()
+        cls.addClassCleanup(catalog_patch.stop)
 
     def test_recognize_and_align_spanish(self):
         media = self.tools.probe(self.fixtures / "habla.mp4")

@@ -4,20 +4,24 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout, QLabel, QProgressBar, QPushButton,
                                QVBoxLayout)
 
-from ..ai_runtime import ai_available, install_ai, packaged_worker
+from ..ai_runtime import install_ai, packaged_worker
+from ..component_catalog import PREPARATION_KEYS, get_component, inventory
 from ..components import install_ffmpeg
 from ..media import Cancelled, Tools, managed_ffmpeg_paths
-from ..models import HUMAN, WHISPER, WHISPER_BASE, install_model
+from ..models import install_model
 from .jobs import Jobs
 from .model_folders import ModelFolders
 
 
-REQUIRED_MODELS = (WHISPER, WHISPER_BASE, HUMAN)
+REQUIRED_MODELS = tuple(get_component(key).model for key in ("whisper", "whisper-base", "human"))
+
+
+def setup_inventory(tools):
+    return inventory(tools, PREPARATION_KEYS)
 
 
 def component_status(tools):
-    return {"FFmpeg y FFprobe": tools is not None, "Motor de IA local": ai_available(),
-            **{model.label: model.available() for model in REQUIRED_MODELS}}
+    return {item.spec.name: item.ready for item in setup_inventory(tools)}
 
 
 class SetupDialog(QDialog):
@@ -79,25 +83,25 @@ class SetupDialog(QDialog):
 
     def _refresh(self):
         self.window.tools = self.window._detect_tools()
-        status = component_status(self.window.tools)
-        pending = [name for name, ready in status.items() if not ready]
-        self.checklist.setText("\n".join(f"{name}   {'Listo' if ready else 'Pendiente'}"
-                                         for name, ready in status.items()))
+        items = setup_inventory(self.window.tools)
+        self.inventory = {item.spec.key: item for item in items}
+        pending = [item for item in items if not item.ready]
+        self.checklist.setText("\n".join(f"{item.spec.name}   {item.label}" for item in items))
         busy = self.jobs.cancel is not None
-        bundled_missing = not status["Motor de IA local"] and packaged_worker() is not None
+        bundled_missing = not self.inventory["ia"].ready and packaged_worker() is not None
         for control in (self.ffmpeg_folder, self.model_folders, self.refresh, self.exit_button):
             control.setEnabled(not busy)
         self.progress.setVisible(busy)
         self.cancel_button.setVisible(busy)
         self.open_editor.setEnabled(not busy and not pending)
-        self.open_basic.setEnabled(not busy and status["FFmpeg y FFprobe"])
+        self.open_basic.setEnabled(not busy and self.inventory["ffmpeg"].ready)
         self.install.setEnabled(not busy and bool(pending) and not bundled_missing)
         if bundled_missing:
             self._show_status("Falta el motor incluido. Vuelve a instalar el programa o extrae el ZIP completo.")
         elif not busy:
-            size = sum(file.size for model in REQUIRED_MODELS if not status[model.label] for file in model.files)
+            size = sum(file.size for item in pending if item.spec.model is not None for file in item.spec.model.files)
             message = f"Modelos pendientes: hasta {size / 1_000_000:.0f} MB de descarga." if size else ""
-            if pending and status["FFmpeg y FFprobe"]:
+            if pending and self.inventory["ffmpeg"].ready:
                 message = " ".join(filter(None, (message, "Puedes abrir solo para editar y preparar la IA más tarde.")))
             self._show_status(message)
 
@@ -113,15 +117,17 @@ class SetupDialog(QDialog):
             self._refresh()
 
     def _install_missing(self):
-        status = component_status(self.window.tools)
+        items = {item.spec.key: item for item in setup_inventory(self.window.tools)}
         tasks = []
-        if not status["FFmpeg y FFprobe"]:
+        if not items["ffmpeg"].ready:
             repair = any(path.exists() for path in managed_ffmpeg_paths())
-            tasks.append(("FFmpeg y FFprobe", partial(install_ffmpeg, repair=repair)))
-        if not status["Motor de IA local"]:
-            tasks.append(("Motor de IA local", install_ai))
-        tasks.extend((model.label, partial(install_model, model)) for model in REQUIRED_MODELS
-                     if not status[model.label])
+            tasks.append((items["ffmpeg"].spec.name, partial(install_ffmpeg, repair=repair)))
+        if not items["ia"].ready:
+            tasks.append((items["ia"].spec.name, install_ai))
+        for key in ("whisper", "whisper-base", "human"):
+            if not items[key].ready:
+                spec = items[key].spec
+                tasks.append((spec.name, partial(install_model, spec.model)))
         if not tasks:
             self._refresh()
             return

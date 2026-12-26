@@ -4,9 +4,9 @@ from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
 from ..ai_runtime import ai_available, packaged_worker
-from ..components import VERSION
+from ..component_catalog import (STATUS_LABELS, ComponentStatus, MODEL_SPECS, format_bytes, get_component,
+                                 inventory, inspect_component)
 from ..media import Tools, managed_ffmpeg_paths
-from ..models import HUMAN, WHISPER, WHISPER_BASE, WHISPER_MEDIUM, WHISPER_TINY
 from .model_folders import ModelFolders
 
 
@@ -29,15 +29,44 @@ class ComponentAction(IntEnum):
     VERIFY_WHISPER_MEDIUM = 17
 
 
-MODEL_CONTROLS = (
-    (WHISPER, "whisper", ComponentAction.INSTALL_WHISPER, ComponentAction.VERIFY_WHISPER),
-    (WHISPER_BASE, "whisper-base", ComponentAction.INSTALL_WHISPER_BASE, ComponentAction.VERIFY_WHISPER_BASE),
-    (WHISPER_TINY, "whisper-tiny", ComponentAction.INSTALL_WHISPER_TINY, ComponentAction.VERIFY_WHISPER_TINY),
-    (WHISPER_MEDIUM, "whisper-medium", ComponentAction.INSTALL_WHISPER_MEDIUM, ComponentAction.VERIFY_WHISPER_MEDIUM),
-    (HUMAN, "human", ComponentAction.INSTALL_HUMAN, ComponentAction.VERIFY_HUMAN),
-)
-MODEL_ACTIONS = {action: (model, key, action == verify)
-                 for model, key, install, verify in MODEL_CONTROLS for action in (install, verify)}
+MODEL_ACTIONS_BY_KEY = {
+    "whisper": (ComponentAction.INSTALL_WHISPER, ComponentAction.VERIFY_WHISPER),
+    "whisper-base": (ComponentAction.INSTALL_WHISPER_BASE, ComponentAction.VERIFY_WHISPER_BASE),
+    "whisper-tiny": (ComponentAction.INSTALL_WHISPER_TINY, ComponentAction.VERIFY_WHISPER_TINY),
+    "whisper-medium": (ComponentAction.INSTALL_WHISPER_MEDIUM, ComponentAction.VERIFY_WHISPER_MEDIUM),
+    "human": (ComponentAction.INSTALL_HUMAN, ComponentAction.VERIFY_HUMAN),
+}
+MODEL_CONTROLS = tuple((spec.model, spec.key, *MODEL_ACTIONS_BY_KEY[spec.key]) for spec in MODEL_SPECS)
+MODEL_ACTIONS = {action: (spec.model, spec.key, is_verify)
+                 for spec in MODEL_SPECS
+                 for action, is_verify in zip(MODEL_ACTIONS_BY_KEY[spec.key], (False, True))}
+
+
+def _test_date(value):
+    return value.replace("T", " ")[:19] if isinstance(value, str) and value else "sin fecha"
+
+
+def inventory_lines(item):
+    location = str(item.location) if item.location is not None else "Sin ubicación detectada"
+    if item.location is not None:
+        location += " · carpeta vinculada" if item.linked else " · carpeta local"
+    lines = [
+        f"Estado: {item.label}",
+        f"Ubicación: {location}",
+        f"Categoría: {item.spec.category}",
+        f"Versión: {item.spec.version}",
+        f"Licencia registrada: {item.spec.license}",
+        f"Espacio requerido: {format_bytes(item.spec.required_bytes)}",
+        f"Capacidades: {', '.join(item.spec.capabilities)}",
+        f"Acciones: {', '.join(item.spec.actions)}",
+    ]
+    if item.last_test_at:
+        previous = STATUS_LABELS.get(item.last_status, "Prueba")
+        detail = f" · {item.last_message}" if item.last_message else ""
+        lines.append(f"Última prueba: {_test_date(item.last_test_at)} · {previous}{detail}")
+    else:
+        lines.append("Última prueba: sin registrar")
+    return lines
 
 
 class ComponentsDialog(QDialog):
@@ -47,6 +76,9 @@ class ComponentsDialog(QDialog):
         self.setMinimumWidth(565)
         self.resize(610, 625)
         self.focus_model = focus
+        self.tools = tools
+        self.reports = reports
+        self.inventory = {item.spec.key: item for item in inventory(tools)}
         outer = QVBoxLayout(self)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -66,9 +98,9 @@ class ComponentsDialog(QDialog):
             state = "Copia administrada incompleta. Requiere reparación."
         else:
             state = "FFmpeg y FFprobe pendientes de instalar o localizar."
-        self._section(layout, "FFmpeg y FFprobe",
-                      f"{state}\nPaquete recomendado {VERSION} · Windows x64 · GPLv3 · descarga de unos 114 MB.",
-                      reports.get("ffmpeg"))
+        ffmpeg_item = self.inventory["ffmpeg"]
+        ffmpeg_text = "\n".join((state, *inventory_lines(ffmpeg_item)))
+        self._section(layout, get_component("ffmpeg").name, ffmpeg_text, reports.get("ffmpeg"))
         row = QHBoxLayout()
         self._action(row, "Seleccionar carpeta…", ComponentAction.SELECT_FFMPEG)
         self._action(row, "Verificar", ComponentAction.VERIFY_FFMPEG, enabled=tools is not None)
@@ -87,7 +119,9 @@ class ComponentsDialog(QDialog):
             state = "Falta el motor de IA incluido. Reinstala Mi Video Studio para recuperarlo."
         else:
             state = "Entorno local de IA pendiente de instalar."
-        self._section(layout, "Motor de IA", state, reports.get("ia"))
+        runtime_item = self.inventory["ia"]
+        runtime_text = "\n".join((state, *inventory_lines(runtime_item)))
+        self._section(layout, get_component("ia").name, runtime_text, reports.get("ia"))
         runtime = QHBoxLayout()
         if not bundled and not available:
             self._action(runtime, "Instalar entorno de IA…", ComponentAction.INSTALL_AI)
@@ -95,7 +129,6 @@ class ComponentsDialog(QDialog):
         runtime.addStretch()
         layout.addLayout(runtime)
 
-        self.reports = reports
         self.model_folders = ModelFolders()
         layout.addWidget(self.model_folders)
         self.model_rows = []
@@ -122,19 +155,16 @@ class ComponentsDialog(QDialog):
     def _models_changed(self):
         for _, key, *_ in self.model_rows:
             self.reports.pop(key, None)
+        self.inventory = {item.spec.key: item for item in inventory(self.tools)}
         self._refresh_models()
 
     def _refresh_models(self):
         for model, key, description, verify, install in self.model_rows:
-            location = model.available_directory()
-            megabytes = sum(file.size for file in model.files) / 1_000_000
-            state = "pendiente" if location is None else ("carpeta local" if location == model.directory else "carpeta vinculada")
-            lines = [f"{model.license} · {megabytes:.0f} MB · {state}"]
-            if report := self.reports.get(key):
-                lines.append(report)
-            description.setText("\n".join(lines))
-            verify.setEnabled(location is not None)
-            install.setText("Reparar modelo…" if location is not None else "Descargar modelo…")
+            item = self.inventory.get(key) or inspect_component(model)
+            description.setText("\n".join(inventory_lines(item)))
+            verify.setEnabled(item.location is not None and item.status is not ComponentStatus.MISSING)
+            install.setText("Reparar modelo…" if item.status is not ComponentStatus.MISSING
+                            else "Descargar modelo…")
 
     def _section(self, layout, title, description, report):
         heading = QLabel(title)

@@ -37,6 +37,7 @@ class FFmpegInstallTests(unittest.TestCase):
         for mock in (
             patch.dict(os.environ, PROCESSOR_ARCHITECTURE="AMD64"),
             patch("mi_video_studio.media.components_root", return_value=self.root),
+            patch("mi_video_studio.component_catalog.components_root", return_value=self.root),
             patch("mi_video_studio.components.SHA256", hashlib.sha256(content).hexdigest()),
             patch("mi_video_studio.components.urlopen", side_effect=lambda *args, **kwargs: _Response(content)),
             patch.object(Tools, "verify", return_value=True),
@@ -106,3 +107,59 @@ class FFmpegInstallTests(unittest.TestCase):
         result = install_ffmpeg(self.cancel, progress, repair=True)
         self.assertEqual(Tools.detect(), result)
         self.assertTrue((self.backup / "anterior.txt").is_file())
+
+    def test_repair_checks_free_space_before_download(self):
+        from types import SimpleNamespace
+
+        with patch("mi_video_studio.component_catalog.shutil.disk_usage",
+                   return_value=SimpleNamespace(free=10)), \
+                patch("mi_video_studio.components.urlopen",
+                      side_effect=AssertionError("No debe descargar sin espacio")):
+            with self.assertRaisesRegex(MediaError, "Espacio insuficiente"):
+                install_ffmpeg(self.cancel, lambda _: None, repair=True)
+        self.assert_original()
+
+    def test_inventory_reports_ffmpeg_states_location_test_and_metadata(self):
+        from mi_video_studio.component_catalog import (ComponentStatus, component_lock, format_bytes,
+                                                       get_component, inspect_component, record_result)
+        from mi_video_studio.components import VERSION
+
+        spec = get_component("ffmpeg")
+        self.assertEqual((spec.category, spec.version, spec.license), ("Multimedia", VERSION, "GPLv3"))
+        self.assertTrue(spec.capabilities)
+        self.assertTrue(spec.actions)
+        self.assertGreater(spec.required_bytes, 0)
+        item = inspect_component(spec)
+        self.assertEqual(item.status, ComponentStatus.INCOMPLETE)
+        self.assertFalse(item.ready)
+        self.assertEqual(item.label, "Incompleto")
+
+        bin_dir = self.destination / "bin"
+        bin_dir.mkdir()
+        ffmpeg, ffprobe = bin_dir / "ffmpeg.exe", bin_dir / "ffprobe.exe"
+        ffmpeg.write_bytes(b"ffmpeg de prueba")
+        ffprobe.write_bytes(b"ffprobe de prueba")
+        tools = Tools(ffmpeg, ffprobe)
+        item = inspect_component(spec, tools=tools)
+        self.assertEqual((item.status, item.usable, item.location), (ComponentStatus.DETECTED, True, bin_dir))
+        self.assertIsNone(item.last_test_at)
+        self.assertEqual(format_bytes(spec.required_bytes), "334 MiB")
+
+        record_result(spec, ComponentStatus.VERIFIED, "Prueba correcta", tools=tools, location=bin_dir)
+        item = inspect_component(spec, tools=tools)
+        self.assertEqual((item.status, item.last_status), (ComponentStatus.VERIFIED, ComponentStatus.VERIFIED))
+        self.assertEqual(item.last_message, "Prueba correcta")
+        self.assertTrue(item.last_test_at)
+
+        ffprobe.write_bytes(b"ffprobe alterado")
+        item = inspect_component(spec, tools=tools)
+        self.assertEqual(item.status, ComponentStatus.DETECTED)
+        record_result(spec, ComponentStatus.DAMAGED, "Prueba fallida", tools=tools, location=bin_dir)
+        item = inspect_component(spec, tools=tools)
+        self.assertEqual((item.status, item.last_status), (ComponentStatus.DAMAGED, ComponentStatus.DAMAGED))
+        self.assertFalse(item.ready)
+        self.assertEqual(item.label, "Dañado")
+
+        with component_lock("ffmpeg", "FFmpeg", root=self.root):
+            item = inspect_component(spec, tools=tools)
+            self.assertEqual((item.status, item.in_use, item.label), (ComponentStatus.IN_USE, True, "En uso"))

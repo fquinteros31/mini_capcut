@@ -4,7 +4,7 @@ Revisión del código fuente local del 14 de diciembre de 2026. El código revis
 
 ## Cómo empezar
 
-**A01–A08, B01–B08, C01–C07, D01–D07, E01–E10 y F01–F02 implementadas. Quedan pendientes la evaluación visual en movimiento de D04 y la validación con voz chilena de D05. Siguiente entrega → F03, inventario de componentes y reparación verificable.**
+**A01–A08, B01–B08, C01–C07, D01–D07, E01–E10 y F01–F03 implementadas. Quedan pendientes la evaluación visual en movimiento de D04 y la validación con voz chilena de D05. Siguiente entrega → F04, espacio y mantenimiento sin pérdida de proyectos.**
 
 **Ajustes solicitados antes de continuar D03.** La biblioteca del proyecto permite quitar un medio en uso con confirmación y Deshacer. Los menús de medios y bloques ofrecen el acceso al recorte de personas y al chroma verde. El menú de la fila de una capa permite quitar esa capa. Una superposición añadida al final se coloca antes para que quede visible. El monitor refresca el montaje al salir del lienzo y al mover el cabezal. La línea de tiempo tiene reproducción y pausa de la edición. El atajo Esc actúa también con la ventana de video en pantalla completa. Estos ajustes amplían C02, C03 y C04 y aprovechan el chroma de D03. D04 conserva las mejoras de calidad del recorte.
 
@@ -458,13 +458,13 @@ Pasaron 18 pruebas dirigidas: dos nuevas de limpieza temporal, dos nuevas de int
 
 Pasaron 14 pruebas dirigidas: seis de arranque (preparación completa, omisión del diálogo completo, modo básico sin descargas, asistente ausente, FFmpeg ausente y cancelación de instalación), una de reparación con retorno al flujo de IA, cinco de reparación de componentes y dos de modelos. Se retiraron los temporales de cada ejecución. Quedan pendientes la regresión completa, probar un inicio básico sin red en un Windows limpio y una descarga real de modelos desde este flujo.
 
-### [ ] F03 · Inventario de componentes y reparación verificable
+### [x] F03 · Inventario de componentes y reparación verificable
 
-**Código.** `ui/components_dialog.py` ya ofrece cinco modelos. `scripts/maintenance.py` solo enumera Small, Base y segmentación. `models.install_model` publica por archivo verificado. `components.install_ffmpeg` ya tiene mecanismo de bloqueo y respaldo.
+**Implementada el 26 de diciembre de 2026.** `component_catalog.py` define el catálogo común de FFmpeg, motor de IA y los cinco modelos (Whisper Small, Base, Tiny, Medium y PP-HumanSeg) con clave, nombre, categoría, versión o revisión, licencia registrada, capacidades, acciones, espacio requerido, ubicación local o vinculada y modelo asociado. El inventario persiste en el perfil local la última prueba, fecha, mensaje y huella de ubicación, y distingue Pendiente, Incompleto, Detectado por tamaño, Verificado, Dañado y En uso mediante bloqueos de componente. La preparación, el administrador y `scripts/maintenance.py` (con acción `inventario` y todos los modelos) consumen el mismo catálogo.
 
-- Crear un catálogo común de modelos, nombres de acción, categoría, revisión, tamaño, ubicación local o vinculada y capacidades. Reutilizarlo en preparación, administrador y mantenimiento. Distinguir detectado por tamaño, verificado, incompleto, dañado y en uso. Mostrar última prueba, fecha, espacio requerido, versión y licencia registrada.
-- Antes de reparar, comprobar espacio y bloquear operaciones concurrentes sobre el mismo componente. Preparar una revisión completa aparte, verificar todas sus huellas y hacer una prueba mínima antes de activar. Conservar el conjunto anterior hasta confirmar. Nunca escribir en una carpeta compartida de modelos. No ejecutar pip dentro del paquete distribuido.
-- Probar con archivos pequeños y respuestas locales controladas en `test_models.py` y `test_components.py`. Casos de tamaño correcto con contenido alterado, descarga interrumpida, dos instancias, falta de espacio, rollback y activación offline. Una prueba simulada no certifica una instalación real.
+`models.install_model` prepara el conjunto completo en una carpeta temporal aparte, reutiliza archivos locales ya verificados, descarga lo necesario, comprueba todas las huellas y ejecuta una prueba mínima antes de activar. Conserva el conjunto anterior como respaldo hasta confirmar la activación, restaura si falla y nunca escribe en la carpeta compartida de modelos. FFmpeg, modelos y motor de IA comprueban espacio libre antes de reparar, bloquean operaciones concurrentes sobre el mismo componente y registran la fecha y el resultado de cada verificación. `install_ai` mantiene la negativa a ejecutar pip en el paquete distribuido y aplica espacio y bloqueo. `ui/components_dialog.py` muestra estado, ubicación, categoría, versión, licencia, espacio, capacidades, acciones y última prueba con fecha.
+
+Pasaron 23 pruebas dirigidas: nueve de modelos, catálogo y seguridad de IA (incluida la prueba de pip en distribución congelada); siete de componentes y FFmpeg; y siete de interfaz de inicio y reparación. Se cubrieron archivos de tamaño correcto con contenido alterado, descarga interrumpida, dos instancias, falta de espacio, rollback por prueba mínima y activación, y reutilización offline. También se verificó `python -m scripts.maintenance inventario`. Se retiraron los temporales de cada ejecución. Quedan pendientes la regresión completa y validar descargas, reparaciones y bloqueos reales en un Windows limpio; las pruebas simuladas no certifican una instalación real.
 
 ### [ ] F04 · Espacio y mantenimiento sin pérdida de proyectos
 

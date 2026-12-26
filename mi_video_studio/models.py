@@ -1,12 +1,17 @@
 """Modelos de IA locales con revisión y huellas de origen fijas."""
 
 import hashlib
+import logging
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from urllib.request import urlopen
+from uuid import uuid4
 
 from .media import Cancelled, MediaError, components_root
+
+LOG = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -34,6 +39,9 @@ class Model:
     def _locations(self):
         shared = shared_models_folder()
         return (self.directory, self._in_folder(shared)) if shared else (self.directory,)
+
+    def locations(self):
+        return self._locations()
 
     def _complete(self, directory):
         try:
@@ -158,7 +166,25 @@ def check_model(model, cancel):
     raise MediaError(f"Faltan archivos completos de {model.label}. Descarga el modelo o revisa la carpeta vinculada.")
 
 
+def _valid_existing(file, directory):
+    existing = Path(directory) / file.name
+    try:
+        if not existing.is_file() or existing.stat().st_size != file.size:
+            return False
+        digest = _digest(file)
+        with existing.open("rb") as source:
+            while chunk := source.read(512 * 1024):
+                digest.update(chunk)
+    except OSError:
+        return False
+    return digest.hexdigest() == file.digest
+
+
 def install_model(model, cancel, progress):
+    from .component_catalog import (ComponentStatus, component_for_model, component_key_for_model, component_lock,
+                                   ensure_free_space, minimal_model_test, record_result)
+    if cancel.is_set():
+        raise Cancelled("Descarga del modelo cancelada.")
     if model.available():
         try:
             check_model(model, cancel)
@@ -169,48 +195,94 @@ def install_model(model, cancel, progress):
         else:
             progress(100)
             return model.label
-    model.directory.mkdir(parents=True, exist_ok=True)
-    completed = 0
-    expected = sum(file.size for file in model.files)
-    last_update = -1
-    for file in model.files:
+    parent = model.directory.parent
+    lock_root = model.directory.parents[2]
+    with component_lock(component_key_for_model(model), model.label, root=lock_root):
+        if model.available():
+            try:
+                check_model(model, cancel)
+            except Cancelled:
+                raise
+            except MediaError:
+                pass
+            else:
+                progress(100)
+                return model.label
         if cancel.is_set():
             raise Cancelled("Descarga del modelo cancelada.")
-        destination = model.directory / file.name
-        if destination.is_file() and destination.stat().st_size == file.size:
-            digest = _digest(file)
-            with destination.open("rb") as source:
-                while chunk := source.read(512 * 1024):
-                    if cancel.is_set():
-                        raise Cancelled("Descarga del modelo cancelada.")
-                    digest.update(chunk)
-            if digest.hexdigest() == file.digest:
-                completed += file.size
-                continue
-        url = f"https://huggingface.co/{model.repo}/resolve/{model.revision}/{file.name}?download=true"
-        staging = NamedTemporaryFile(dir=model.directory, suffix=".part", delete=False)
-        temporary = Path(staging.name)
-        try:
-            digest = _digest(file)
-            received = 0
-            with staging, urlopen(url, timeout=25) as source:
-                while chunk := source.read(256 * 1024):
-                    if cancel.is_set():
-                        raise Cancelled("Descarga del modelo cancelada.")
-                    received += len(chunk)
-                    if received > file.size:
-                        raise MediaError(f"La descarga de {file.name} excedió el tamaño previsto.")
-                    digest.update(chunk)
-                    staging.write(chunk)
-                    position = min(99, round((completed + received) * 100 / expected))
+        parent.mkdir(parents=True, exist_ok=True)
+        ensure_free_space(parent, sum(file.size for file in model.files), model.label)
+        completed = 0
+        expected = sum(file.size for file in model.files)
+        last_update = -1
+        with TemporaryDirectory(dir=parent, prefix=".mvs-modelo-") as temporary:
+            staging_dir = Path(temporary) / "conjunto"
+            staging_dir.mkdir()
+            for file in model.files:
+                if cancel.is_set():
+                    raise Cancelled("Descarga del modelo cancelada.")
+                destination = staging_dir / file.name
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                if _valid_existing(file, model.directory):
+                    shutil.copy2(model.directory / file.name, destination)
+                    completed += file.size
+                    position = min(99, round(completed * 100 / expected)) if expected else 99
                     if position != last_update:
                         progress(position)
                         last_update = position
-            if received != file.size or digest.hexdigest() != file.digest:
-                raise MediaError(f"La descarga de {file.name} no coincide con la huella publicada.")
-            temporary.replace(destination)
-            completed += received
-        finally:
-            temporary.unlink(missing_ok=True)
-    progress(100)
-    return model.label
+                    continue
+                url = f"https://huggingface.co/{model.repo}/resolve/{model.revision}/{file.name}?download=true"
+                staging = NamedTemporaryFile(dir=destination.parent, suffix=".part", delete=False)
+                temporary_file = Path(staging.name)
+                try:
+                    digest = _digest(file)
+                    received = 0
+                    with staging, urlopen(url, timeout=25) as source:
+                        while chunk := source.read(256 * 1024):
+                            if cancel.is_set():
+                                raise Cancelled("Descarga del modelo cancelada.")
+                            received += len(chunk)
+                            if received > file.size:
+                                raise MediaError(f"La descarga de {file.name} excedió el tamaño previsto.")
+                            digest.update(chunk)
+                            staging.write(chunk)
+                            position = min(99, round((completed + received) * 100 / expected)) if expected else 99
+                            if position != last_update:
+                                progress(position)
+                                last_update = position
+                    if received != file.size or digest.hexdigest() != file.digest:
+                        raise MediaError(f"La descarga de {file.name} no coincide con la huella publicada.")
+                    temporary_file.replace(destination)
+                    completed += received
+                finally:
+                    temporary_file.unlink(missing_ok=True)
+            if cancel.is_set():
+                raise Cancelled("Descarga del modelo cancelada.")
+            _check_files(model, staging_dir, cancel)
+            minimal_model_test(model, staging_dir, cancel)
+            if cancel.is_set():
+                raise Cancelled("Descarga del modelo cancelada.")
+            destination = model.directory
+            backup = destination.with_name(f".{destination.name}.respaldo-{uuid4().hex[:10]}")
+            had_old = destination.exists()
+            if had_old:
+                destination.rename(backup)
+            try:
+                staging_dir.rename(destination)
+            except OSError:
+                if had_old and backup.exists() and not destination.exists():
+                    backup.rename(destination)
+                raise
+            else:
+                if backup.exists():
+                    try:
+                        shutil.rmtree(backup)
+                    except OSError as error:
+                        LOG.warning("No se pudo retirar el respaldo anterior de %s: %s", model.label, error)
+                try:
+                    record_result(component_for_model(model), ComponentStatus.VERIFIED,
+                                  f"{model.label} instalado y verificado.", location=destination)
+                except OSError as error:
+                    LOG.warning("No se pudo guardar la última prueba de %s: %s", model.label, error)
+        progress(100)
+        return model.label
