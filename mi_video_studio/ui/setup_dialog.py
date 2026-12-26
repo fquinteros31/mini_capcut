@@ -1,0 +1,159 @@
+from functools import partial
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout, QLabel, QProgressBar, QPushButton,
+                               QVBoxLayout)
+
+from ..ai_runtime import ai_available, install_ai, packaged_worker
+from ..components import install_ffmpeg
+from ..media import Cancelled, Tools, managed_ffmpeg_paths
+from ..models import HUMAN, WHISPER, WHISPER_BASE, install_model
+from .jobs import Jobs
+from .model_folders import ModelFolders
+
+
+REQUIRED_MODELS = (WHISPER, WHISPER_BASE, HUMAN)
+
+
+def component_status(tools):
+    return {"FFmpeg y FFprobe": tools is not None, "Motor de IA local": ai_available(),
+            **{model.label: model.available() for model in REQUIRED_MODELS}}
+
+
+class SetupDialog(QDialog):
+    def __init__(self, window):
+        super().__init__(window)
+        self.window = window
+        self.setWindowTitle("Preparar Mi Video Studio")
+        self.setMinimumWidth(530)
+        self.jobs = Jobs(self)
+        self.jobs.finished.connect(self._finished)
+        self.jobs.status.connect(self._show_status)
+        self.exit_requested = False
+        layout = QVBoxLayout(self)
+        intro = QLabel("Instala los componentes pendientes para abrir el editor. "
+                       "Puedes reutilizar los archivos que ya tengas en este equipo.")
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+        self.checklist = QLabel()
+        self.checklist.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.checklist)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.status)
+        self.progress = QProgressBar()
+        self.jobs.progress.connect(self.progress.setValue)
+        layout.addWidget(self.progress)
+        locations = QHBoxLayout()
+        self.ffmpeg_folder = self._button(locations, "Buscar FFmpeg…", self._select_ffmpeg)
+        self.refresh = self._button(locations, "Volver a comprobar", self._refresh)
+        layout.addLayout(locations)
+        self.model_folders = ModelFolders()
+        self.model_folders.changed.connect(self._refresh)
+        layout.addWidget(self.model_folders)
+        actions = QHBoxLayout()
+        self.exit_button = self._button(actions, "Salir", self.reject)
+        self.cancel_button = self._button(actions, "Cancelar instalación", self._cancel)
+        actions.addStretch()
+        self.install = self._button(actions, "Instalar pendientes", self._install_missing)
+        self.open_editor = self._button(actions, "Abrir editor", self.accept)
+        self.open_editor.setObjectName("accent")
+        layout.addLayout(actions)
+        self._refresh()
+
+    def _button(self, row, label, handler):
+        button = QPushButton(label)
+        button.setAutoDefault(False)
+        button.clicked.connect(handler)
+        row.addWidget(button)
+        return button
+
+    def _show_status(self, message):
+        self.status.setText(message)
+
+    def _refresh(self):
+        self.window.tools = self.window._detect_tools()
+        status = component_status(self.window.tools)
+        pending = [name for name, ready in status.items() if not ready]
+        self.checklist.setText("\n".join(f"{name}   {'Listo' if ready else 'Pendiente'}"
+                                         for name, ready in status.items()))
+        busy = self.jobs.cancel is not None
+        bundled_missing = not status["Motor de IA local"] and packaged_worker() is not None
+        for control in (self.ffmpeg_folder, self.model_folders, self.refresh, self.exit_button):
+            control.setEnabled(not busy)
+        self.progress.setVisible(busy)
+        self.cancel_button.setVisible(busy)
+        self.open_editor.setEnabled(not busy and not pending)
+        self.install.setEnabled(not busy and bool(pending) and not bundled_missing)
+        if bundled_missing:
+            self._show_status("Falta el motor incluido. Vuelve a instalar el programa o extrae el ZIP completo.")
+        elif not busy:
+            size = sum(file.size for model in REQUIRED_MODELS if not status[model.label] for file in model.files)
+            self._show_status(f"Modelos pendientes: hasta {size / 1_000_000:.0f} MB de descarga."
+                              if size else "")
+
+    def _select_ffmpeg(self):
+        folder = QFileDialog.getExistingDirectory(self, "Carpeta de FFmpeg y FFprobe")
+        if folder:
+            tools = Tools.detect(folder)
+            if tools is None:
+                self._show_status("Selecciona la carpeta que contiene ffmpeg.exe y ffprobe.exe.")
+                return
+            self.window.settings.setValue("ffmpeg_folder", folder)
+            self.window.settings.sync()
+            self._refresh()
+
+    def _install_missing(self):
+        status = component_status(self.window.tools)
+        tasks = []
+        if not status["FFmpeg y FFprobe"]:
+            repair = any(path.exists() for path in managed_ffmpeg_paths())
+            tasks.append(("FFmpeg y FFprobe", partial(install_ffmpeg, repair=repair)))
+        if not status["Motor de IA local"]:
+            tasks.append(("Motor de IA local", install_ai))
+        tasks.extend((model.label, partial(install_model, model)) for model in REQUIRED_MODELS
+                     if not status[model.label])
+        if not tasks:
+            self._refresh()
+            return
+
+        def install(cancel, progress):
+            for index, (name, action) in enumerate(tasks):
+                if cancel.is_set():
+                    raise Cancelled("Instalación cancelada.")
+                self.jobs.report_status(cancel, f"Preparando {name}…")
+                action(cancel, lambda value: progress((index * 100 + value) // len(tasks)))
+
+        self.progress.setValue(0)
+        self.jobs.start(install)
+        self._refresh()
+
+    def _finished(self, _, error):
+        if self.exit_requested:
+            super().reject()
+            return
+        self._refresh()
+        if error is not None:
+            self._show_status(str(error))
+        elif self.open_editor.isEnabled():
+            self._show_status("Todos los componentes están listos.")
+
+    def _cancel(self):
+        if self.jobs.cancel is not None:
+            self.jobs.cancel.set()
+
+    def accept(self):
+        tools = self.window._detect_tools()
+        if self.jobs.cancel is None and all(component_status(tools).values()):
+            self.window.tools = tools
+            super().accept()
+        else:
+            self._refresh()
+
+    def reject(self):
+        if self.jobs.cancel is not None:
+            self.exit_requested = True
+            self._cancel()
+        else:
+            super().reject()

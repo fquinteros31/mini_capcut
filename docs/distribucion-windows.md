@@ -1,0 +1,23 @@
+# Mi Video Studio para Windows
+
+Usa Windows 10 u 11 de 64 bits. El paquete incluye el intérprete y el motor local de IA. Si falta algún componente, aparece **Preparar Mi Video Studio**. Pulsa **Instalar pendientes**. **Abrir editor** se habilita al detectar FFmpeg, FFprobe, el motor de IA y los modelos Whisper Small, Whisper Base y PP-HumanSeg. Tras esa preparación, puedes editar y procesar medios sin conexión.
+
+## Instalador
+
+Abre `MiVideoStudio_<versión>_Setup.exe`, elige una carpeta dedicada al editor y sigue el asistente. La instalación se realiza para el usuario actual. Guarda tus proyectos en una carpeta propia. Al actualizar o desinstalar, los datos que conserva la aplicación se mantienen en `%LOCALAPPDATA%\MiVideoStudio`.
+
+## Versión portable
+
+Extrae `MiVideoStudio_<versión>_Portable.zip` en una carpeta donde puedas escribir. Abre `MiVideoStudio.exe` y conserva juntos el ejecutable y sus subdirectorios. El archivo `portable.flag` activa el almacenamiento local en `datos`. Puedes llevar esa carpeta a otro equipo para conservar los componentes descargados y la configuración. Un proyecto `.mvs` referencia sus medios por ruta y puede pedir que vuelvas a localizarlos.
+
+Para actualizar el portable, cierra el editor y conserva la carpeta `datos` al cambiar los archivos del programa.
+
+## Reutilizar modelos
+
+Pulsa **Usar modelos existentes** en la preparación inicial o en **Componentes y dependencias**. Selecciona la carpeta de otra copia del editor, o directamente su carpeta `models`. El portable guarda sus modelos en `datos/components/models`. La edición instalada los guarda en `%LOCALAPPDATA%\MiVideoStudio\components\models`.
+
+El editor vincula esa ubicación y usa las revisiones compatibles sin copiarlas. Las descargas nuevas se guardan en la carpeta local de la copia que las solicita. **Desvincular** conserva todos los archivos. Si mueves la carpeta externa o llevas el portable a otro equipo, puedes volver a seleccionarla. Los modelos administrados por Ollama se seleccionan desde **Asistente local**.
+
+## Diagnóstico y verificación pendiente
+
+El instalador local se genera sin firma digital. Usa **Componentes y dependencias** para verificar la codificación con FFmpeg y el motor local de IA. La validación en una máquina limpia debe cubrir instalación por usuario, descarga de componentes, exportación, actualización, desinstalación y una segunda ejecución con la red desconectada.

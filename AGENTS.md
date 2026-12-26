@@ -1,0 +1,12 @@
+# Mi Video Studio
+
+- Al iniciar, lee `PROJECT_STATE.md` hasta el encabezado **Historial de desarrollo**. Consulta solo las secciones de `prompt.md`, `PLAN_MEJORAS.md` y del historial que correspondan a la tarea.
+- Ubica el cambio con `git status --short`, `git diff --stat` y búsquedas acotadas con `rg`. Busca primero en `mi_video_studio/` y en las pruebas relacionadas de `tests/`. Para la interfaz, empieza en `mi_video_studio/ui/`. Consulta `docs/`, `scripts/` y `packaging/` cuando el cambio los afecte.
+- Lee funciones y rangos relevantes, limita la salida de los comandos y revisa el diff de los archivos que cambies. Omite en búsquedas generales `.venv/`, `.components/`, `.cache/`, `.library/`, `.derived/`, `build/`, `dist/` y las carpetas locales de proyectos, medios y exportaciones. Evita `rg --no-ignore` y los inventarios recursivos en la raíz.
+- Antes de publicar, revisa los archivos preparados con `git diff --cached --stat` y busca credenciales, rutas personales y datos privados en el contenido preparado. Revisa cualquier excepción nueva a `.gitignore` y evita forzar la inclusión de archivos ignorados.
+- Trabaja por fases. Mantén proyectos, medios originales, caché, modelos y exportaciones en rutas separadas. Nunca escribas sobre un medio original.
+- Usa procesamiento local y evita dependencias redundantes. Solicita autorización antes de instalar dependencias o hacer cambios de sistema.
+- Conserva la lógica multimedia independiente de la interfaz. Emplea procesos con listas de argumentos, verifica sus resultados y evita bloquear la interfaz.
+- Comprueba cada función con medios pequeños y originales. Declara qué faltó probar y actualiza `PROJECT_STATE.md` al cerrar la sesión.
+- Durante el desarrollo, prueba desde el código fuente. Genera o actualiza el portable, el instalador, el ZIP de código fuente y los manuales solo cuando el usuario lo pida expresamente.
+- No coordines dos agentes de desarrollo simultáneos sobre los mismos archivos.

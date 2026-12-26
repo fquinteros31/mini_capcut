@@ -1,0 +1,806 @@
+"""Composición audiovisual usada por la previsualización y la exportación."""
+
+import logging
+import math
+import os
+import re
+from contextlib import nullcontext
+from dataclasses import dataclass, replace
+from functools import cached_property
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from .audio_tracks import AudioClip, audio_items
+from .composition import graph_option, primary_tracks
+from .edit_settings import ASPECTS, EXPORT_EDGES, EXPORT_FRAME_RATES, PREVIEW_EDGE, H264Encoder
+from .media import (Cancelled, Media, MediaError, capture, error_message, log_tail, popen, progress_updates,
+                    protect_sources, publish_output, validate_mp4_name, windows_command_units)
+from .overlay_geometry import (MAX_TIMELINE_TIME, OverlayLoop, cycle_frame_offset, cycle_frames, cycle_phase,
+                               overlay_box, overlay_span)
+from .sequence import ClipLook, ClipSpan, Transition, VideoClip, clip_at, montage
+from .subtitles import MAX_CAPTION_HEIGHT, STYLES, CaptionStyle, Cue, caption_intervals, write_ass
+from .titles import Title
+
+MEME_PREVIEW_SECONDS = 3
+
+
+class InvalidSource(MediaError):
+    def __init__(self, path, message):
+        self.path = path
+        super().__init__(f"{message} Archivo: {path.name}")
+
+
+def _time_in_range(value):
+    return type(value) in (int, float) and 0 <= value <= MAX_TIMELINE_TIME
+
+
+def _integer_in_range(value, first, last):
+    return type(value) is int and first <= value <= last
+
+
+class _RenderFailed(MediaError):
+    pass
+
+
+def _video_options(encoder, preview=False):
+    if encoder == H264Encoder.QUICK_SYNC:
+        return ["-c:v", H264Encoder.QUICK_SYNC.value, "-global_quality", "23", "-pix_fmt", "nv12"]
+    return ["-c:v", H264Encoder.CPU.value, "-preset", "ultrafast" if preview else "veryfast",
+            "-crf", "26" if preview else "20", "-pix_fmt", "yuv420p"]
+
+
+def quick_sync_available(tools, dimensions, fps, cancel):
+    width, height = dimensions
+    try:
+        capture([tools.ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi",
+                 "-i", f"color=s={width}x{height}:r={fps}", "-frames:v", "2",
+                 *_video_options(H264Encoder.QUICK_SYNC), "-f", "null", "-"], cancel, timeout=15)
+    except Cancelled:
+        raise
+    except MediaError:
+        return False
+    return True
+
+
+@dataclass(frozen=True)
+class ChromaSettings:
+    color: str = "#00FF00"
+    similarity: int = 22
+    blend: int = 12
+
+    def __post_init__(self):
+        if not isinstance(self.color, str) or re.fullmatch(r"#[0-9a-fA-F]{6}", self.color) is None:
+            raise ValueError("El color de chroma debe tener formato RGB hexadecimal.")
+        if not _integer_in_range(self.similarity, 1, 100) or not _integer_in_range(self.blend, 0, 100):
+            raise ValueError("La tolerancia de chroma debe estar entre 1 y 100 % y la suavidad entre 0 y 100 %.")
+        object.__setattr__(self, "color", self.color.upper())
+
+
+DEFAULT_CHROMA = ChromaSettings()
+
+
+@dataclass(frozen=True)
+class Overlay:
+    media: Media
+    start: float
+    duration: float
+    scale: int = 32
+    x: int = 95
+    y: int = 85
+    volume: int = 100
+    chroma: bool = False
+    opacity: int = 100
+    source_start: float = 0
+    group_id: int = 0
+    chroma_settings: ChromaSettings | None = None
+    loop: OverlayLoop | None = None
+
+
+@dataclass(frozen=True)
+class Edit:
+    base: Media
+    start: float
+    end: float
+    aspect: str = "Original"
+    edge: int = 720
+    fps: int = 30
+    volume: int = 100
+    overlay: Overlay | None = None
+    cues: tuple[Cue, ...] = ()
+    style: str | CaptionStyle = "Clásico"
+    sound: AudioClip | None = None
+    following_clips: tuple[VideoClip, ...] = ()
+    titles: tuple[Title, ...] = ()
+    extra_overlays: tuple[Overlay, ...] = ()
+    look: ClipLook = ClipLook()
+    transition: Transition | None = None
+    caption_height: int = 0
+    extra_audio: tuple[AudioClip, ...] = ()
+    group_id: int = 0
+
+    @cached_property
+    def clips(self):
+        return (VideoClip(self.base, self.start, self.end, self.volume, self.look, self.transition, self.group_id),
+                *self.following_clips)
+
+    @property
+    def overlays(self):
+        return (self.overlay, *self.extra_overlays) if self.overlay is not None else self.extra_overlays
+
+    @property
+    def audio_tracks(self):
+        return (self.sound, *self.extra_audio) if self.sound is not None else self.extra_audio
+
+    @staticmethod
+    def _clip_fields(clips):
+        first, *rest = clips
+        return dict(base=first.media, start=first.start, end=first.end, volume=first.volume,
+                    look=first.look, transition=first.transition, group_id=first.group_id, following_clips=tuple(rest))
+
+    @classmethod
+    def from_clips(cls, clips, **settings):
+        return cls(**cls._clip_fields(clips), **settings)
+
+    def with_clips(self, clips):
+        return replace(self, **self._clip_fields(clips))
+
+    def with_overlays(self, layers):
+        return replace(self, overlay=layers[0] if layers else None, extra_overlays=tuple(layers[1:]))
+
+    def with_audio_tracks(self, tracks):
+        return replace(self, sound=tracks[0] if tracks else None, extra_audio=tuple(tracks[1:]))
+
+    @cached_property
+    def spans(self):
+        return montage(self.clips, self.fps)
+
+    @cached_property
+    def duration(self):
+        last = self.spans[-1]
+        return (last.start + last.frames) / self.fps
+
+    def dimensions(self):
+        w, h = ASPECTS[self.aspect] or (self.base.width, self.base.height)
+        edge = self.edge or min(self.base.width, self.base.height)
+        factor = edge / min(w, h)
+        return max(2, 2 * round(w * factor / 2)), max(2, 2 * round(h * factor / 2))
+
+    def validate(self, *, project=False, check_media=True):
+        if (not isinstance(self.aspect, str) or self.aspect not in ASPECTS
+                or not (isinstance(self.style, CaptionStyle) or isinstance(self.style, str) and self.style in STYLES)
+                or type(self.fps) is not int or self.fps not in EXPORT_FRAME_RATES):
+            raise MediaError("Revisa la proporción, el estilo y los FPS del lienzo.")
+        if type(self.caption_height) is not int or not 0 <= self.caption_height <= MAX_CAPTION_HEIGHT:
+            raise MediaError("Revisa la altura de los subtítulos.")
+        edges = (0, *EXPORT_EDGES) if project else (0, PREVIEW_EDGE, *EXPORT_EDGES)
+        if type(self.edge) is not int or self.edge not in edges:
+            raise MediaError("La resolución del lienzo no es válida.")
+        for index, clip in enumerate(self.clips, 1):
+            if (not all(map(_time_in_range, (clip.start, clip.end))) or not clip.start < clip.end
+                    or clip.duration < 1 / self.fps - 1e-9 or not _integer_in_range(clip.volume, 0, 200)):
+                raise MediaError(f"Clip {index} del video principal. Revisa el intervalo y el volumen. "
+                                 "El clip debe durar al menos un fotograma.")
+            if check_media and (not clip.media.has_video or not clip.media.still and clip.end > clip.media.duration):
+                raise InvalidSource(clip.media.path, f"Clip {index} del video principal. "
+                                    "El medio debe contener imagen y cubrir el intervalo utilizado.")
+        if check_media and max(self.dimensions()) > 8192:
+            raise MediaError("La resolución del lienzo no es válida.")
+        for index, layer in enumerate(self.overlays, 1):
+            if (not all(map(_time_in_range, (layer.start, layer.duration, layer.source_start))) or not layer.duration
+                    or not _integer_in_range(layer.scale, 5, 100)):
+                raise MediaError(f"Revisa la aparición, la duración, el inicio de origen y el tamaño de la capa {index}.")
+            if (not all(_integer_in_range(value, 0, 100) for value in (layer.x, layer.y, layer.opacity))
+                    or not _integer_in_range(layer.volume, 0, 200) or type(layer.chroma) is not bool):
+                raise MediaError(f"Revisa la posición, el volumen y la opacidad de la capa {index}.")
+            if layer.chroma_settings is not None and not isinstance(layer.chroma_settings, ChromaSettings):
+                raise MediaError(f"Revisa los ajustes de chroma de la capa {index}.")
+            if layer.loop is not None and not isinstance(layer.loop, OverlayLoop):
+                raise MediaError(f"Revisa el ciclo de la capa {index}.")
+            if check_media and (not layer.media.has_video or (layer.source_start != 0 if layer.media.still
+                                else layer.source_start >= layer.media.duration)):
+                raise InvalidSource(layer.media.path, f"Capa {index}. El medio debe contener imagen y cubrir el inicio utilizado.")
+            if check_media and layer.loop is not None and (layer.media.still
+                    or layer.source_start + layer.loop.seconds > layer.media.duration + 1e-7):
+                raise InvalidSource(layer.media.path, f"Capa {index}. El video debe cubrir todo el ciclo.")
+        for index, track in enumerate(self.audio_tracks, 1):
+            if not _integer_in_range(track.volume, 0, 200):
+                raise MediaError(f"Revisa el volumen de Audio {index}.")
+            for part, sound in enumerate(track.clips, 1):
+                if (not all(map(_time_in_range, (sound.start, sound.source_start, sound.duration,
+                                                sound.fade_in, sound.fade_out))) or not sound.duration
+                        or (sound.fade_in_phase is not None and not _time_in_range(sound.fade_in_phase))
+                        or (sound.fade_out_phase is not None and
+                            (type(sound.fade_out_phase) not in (int, float)
+                             or not -MAX_TIMELINE_TIME <= sound.fade_out_phase <= MAX_TIMELINE_TIME))):
+                    raise MediaError(f"Audio {index}, clip {part}. Revisa la aparición, el recorte y los fundidos.")
+                if check_media and (not sound.media.has_audio or sound.source_start >= sound.media.duration):
+                    raise InvalidSource(sound.media.path, f"Audio {index}, clip {part}. "
+                                        "El medio debe contener sonido y cubrir el inicio utilizado.")
+            if not check_media:
+                continue
+            previous_end = 0
+            for sound in sorted(track.clips, key=lambda clip: clip.start):
+                if sound.start + 1e-8 < previous_end:
+                    raise MediaError(f"Hay clips superpuestos en Audio {index}.")
+                previous_end = sound.end
+
+
+def _ffmpeg(tools):
+    return [tools.ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-filter_complex_threads", "1"]
+
+
+def _cycle_key(layer, fps, dimensions):
+    size = overlay_box(layer, dimensions)[2:] if dimensions is not None else None
+    return layer.media, layer.source_start, cycle_frames(layer.loop, fps), size
+
+
+def _cycle_video_filter(width, height, fps, frames):
+    return (f"scale={width}:{height},setsar=1,format=yuva420p,fps={fps}:start_time=0:round=up,"
+            f"tpad=stop_mode=clone:stop={frames}")
+
+
+def _cycle_video_offset(layer, fps, offset):
+    first_frame = math.ceil(layer.start * fps - 1e-7) / fps
+    return cycle_frame_offset(layer.loop, fps, offset + first_frame - layer.start)
+
+
+def _prepare_overlay_cycles(tools, layers, window, fps, work, cancel, dimensions=None):
+    prepared = {}
+    for layer, _, _ in _layer_window(layers, *window):
+        if layer.loop is None:
+            continue
+        key = _cycle_key(layer, fps, dimensions)
+        if key in prepared:
+            continue
+        media, seek, frames, size = key
+        output = work / f"ciclo-{len(prepared)}.nut"
+        args = [*_ffmpeg(tools), "-filter_threads", "1", "-protocol_whitelist", "file,pipe"]
+        if size is not None:
+            args.extend(media.alpha_decoder())
+        args.extend(["-threads", "2", "-ss", f"{seek:.6f}", "-i", media.path])
+        if size is not None:
+            width, height = size
+            args.extend(["-map", f"0:{media.video_index}", "-vf",
+                         f"{_cycle_video_filter(width, height, fps, frames)},trim=end_frame={frames}",
+                         "-c:v", "ffv1", "-threads", "2"])
+        if media.has_audio:
+            samples = frames * (48000 // fps)
+            args.extend(["-map", "0:a:0", "-af",
+                         f"aresample=48000:first_pts=0,apad=whole_len={samples},"
+                         f"atrim=end_sample={samples},asetpts=N/SR/TB",
+                         "-c:a", "pcm_s16le"])
+        capture([*args, output], cancel, timeout=None)
+        prepared[key] = output
+    return prepared
+
+
+def _layer_input(args, layer, *, seek, cycle=None, fps=None, offset=0, span=0):
+    args.extend(["-protocol_whitelist", "file,pipe"])
+    if cycle is not None:
+        period = cycle_frames(layer.loop, fps) / fps
+        phase = max(cycle_phase(layer.loop, fps, offset), _cycle_video_offset(layer, fps, offset) / fps)
+        repeats = max(0, math.ceil((phase + span) / period - 1e-9) - 1)
+        args.extend(["-stream_loop", str(repeats), "-threads", "2", "-i", cycle])
+        return
+    args.extend([*layer.media.alpha_decoder(), "-threads", "2"])
+    if seek > 0:
+        args.extend(["-ss", f"{seek:.6f}"])
+    args.extend(["-i", layer.media.path])
+
+
+def _visual_layer(args, filters, video, index, layer, dimensions, *, start, span, seek=0,
+                  cycle=None, fps=None, offset=0, cycle_frame=None):
+    _layer_input(args, layer, seek=seek, cycle=cycle, fps=fps, offset=offset, span=span)
+    x, y, width, height = overlay_box(layer, dimensions)
+    if cycle is not None:
+        skip = _cycle_video_offset(layer, fps, offset)
+        chain = f"[{index}:v:0]trim=start_frame={skip},setpts=PTS-STARTPTS,format=yuva420p"
+    elif cycle_frame is not None:
+        normalization = _cycle_video_filter(width, height, fps, cycle_frames(layer.loop, fps))
+        chain = (f"[{index}:{layer.media.video_index}]{normalization},"
+                 f"trim=start_frame={cycle_frame}:end_frame={cycle_frame + 1},setpts=PTS-STARTPTS")
+    else:
+        chain = f"[{index}:{layer.media.video_index}]scale={width}:{height},setsar=1,format=yuva420p"
+    if layer.chroma:
+        settings = layer.chroma_settings or DEFAULT_CHROMA
+        effect = f"chromakey=0x{settings.color[1:]}:{settings.similarity / 100}:{settings.blend / 100}"
+        if layer.media.alpha:
+            filters.extend((
+                f"{chain},split[key_in{index}][orig_in{index}]",
+                f"[orig_in{index}]alphaextract[orig_alpha{index}]",
+                f"[key_in{index}]{effect},split[key_color{index}][key_mask{index}]",
+                f"[key_mask{index}]alphaextract[key_alpha{index}]",
+                f"[orig_alpha{index}][key_alpha{index}]blend=all_mode=multiply:shortest=1[combined_alpha{index}]",
+            ))
+            chain = f"[key_color{index}][combined_alpha{index}]alphamerge=shortest=1,format=yuva420p"
+        else:
+            chain += f",{effect}"
+    if layer.opacity != 100:
+        chain += f",format=rgba,colorchannelmixer=aa={layer.opacity / 100},format=yuva420p"
+    filters.append(f"{chain},"
+                   f"trim=duration={span:.6f},settb=AVTB,setpts=PTS-STARTPTS+{start:.6f}/TB[layer_{index}]")
+    output = f"stack_{index}"
+    filters.append(f"[{video}][layer_{index}]overlay=x={x}:y={y}:"
+                   f"enable='gte(t,{start:.6f})*lt(t,{start + span:.6f})'[{output}]")
+    return output
+
+
+def _layer_audio(filters, layer, index, span, *, fps, offset):
+    if layer.loop is not None:
+        period = cycle_frames(layer.loop, fps) * (48000 // fps)
+        first = round(cycle_phase(layer.loop, fps, offset) * 48000) % period
+        end = first + round(span * 48000)
+        trim = f"atrim=start_sample={first}:end_sample={end},asetpts=N/SR/TB"
+    else:
+        trim = f"atrim=duration={span:.6f}"
+    filters.append(f"[{index}:a:0]{trim},volume={layer.volume / 100},"
+                   f"{_delayed_audio(layer.start)}[overlay_a{index}]")
+    return f"overlay_a{index}"
+
+
+def _delayed_audio(start):
+    return f"aresample=48000,adelay={round(start * 48000)}S:all=1,apad"
+
+
+def _layer_window(layers, first, last):
+    for layer in layers:
+        offset = max(0, first - layer.start)
+        span = overlay_span(layer, last) - offset
+        if span > 0:
+            yield replace(layer, start=max(0, layer.start - first)), offset, span
+
+
+def _audio_fades(sound, span):
+    fade_in, fade_out, fade_end = sound.fade_bounds(span)
+    phase_in = sound.fade_in_phase or 0
+    # Desplaza el reloj para que ambos fundidos puedan empezar en tiempos no negativos.
+    lead = max(phase_in, fade_out - fade_end if fade_out else 0)
+    filters = []
+    if fade_in:
+        filters.append(f",afade=t=in:st={lead - phase_in:.6f}:d={fade_in:.6f}")
+    if fade_out:
+        start_out = lead + (fade_end - fade_out)
+        filters.append(f",afade=t=out:st={start_out:.6f}:d={fade_out:.6f}")
+    return lead, "".join(filters)
+
+
+def _additional_audio(args, filters, tracks, length, first_input, *, isolated=False, fragment=None):
+    audio = []
+    first, last = fragment or (0, length)
+    audible = ((sound, 100 if isolated else track.volume) for track in tracks if isolated or not track.muted
+               for sound in track.clips if sound.start < last and sound.end > first)
+    for index, (sound, volume) in enumerate(audible, first_input):
+        args.extend(["-protocol_whitelist", "file,pipe"])
+        offset = max(0, first - sound.start)
+        source_start = sound.source_start
+        if fragment:
+            args.extend(["-ss", f"{source_start + offset:.6f}"])
+            source_start = 0
+        args.extend(["-i", sound.media.path])
+        span = min(sound.duration, length - sound.start, sound.media.duration - sound.source_start)
+        lead, fades = (0, "") if isolated else _audio_fades(sound, span)
+        duration = min(span - offset, last - max(first, sound.start))
+        # Los fundidos usan el reloj del clip completo aunque se escuche desde la mitad.
+        clock_start = lead + offset
+        clock = f"+{clock_start:.6f}/TB" if clock_start else ""
+        reset = ",asetpts=PTS-STARTPTS" if clock_start else ""
+        filters.append(f"[{index}:a:0]atrim=start={source_start:.6f}:duration={duration:.6f},"
+                       f"asetpts=PTS-STARTPTS{clock},volume={volume / 100}{fades}{reset},"
+                       f"{_delayed_audio(max(0, sound.start - first))}[added_audio{index}]")
+        audio.append(f"added_audio{index}")
+    return audio
+
+
+def _mix_audio(filters, audio, *, limit_single=False):
+    if len(audio) > 1:
+        streams = "".join(f"[{name}]" for name in audio)
+        filters.append(f"{streams}amix=inputs={len(audio)}:normalize=0,alimiter=latency=1[mix]")
+        return "mix"
+    if audio and limit_single:
+        filters.append(f"[{audio[0]}]alimiter=latency=1[mix]")
+        return "mix"
+    return audio[0] if audio else None
+
+
+def extract_edit_voice(tools, edit, source, target, cancel, *, fragment=None, stereo=False):
+    """Extrae el audio de una pista o de la mezcla con los tiempos del montaje."""
+    edit.validate()
+    length = edit.duration
+    start, end = fragment if fragment is not None else (0, length)
+    if not 0 <= start < end <= length:
+        raise MediaError("El fragmento de audio debe quedar dentro del montaje.")
+    mix = source == "mix"
+    main = source is None or mix
+    if not main and (type(source) is not int or not 0 <= source < len(edit.audio_tracks)):
+        raise MediaError("Selecciona una pista de audio del proyecto.")
+    clips = edit.clips
+    layers = tuple(layer for layer in edit.overlays if layer.media.has_audio and layer.volume) if mix else ()
+    tracks = (tuple(track for track in edit.audio_tracks if not track.muted and track.volume) if mix else
+              () if main else (edit.audio_tracks[source],))
+    # El limitador tiene memoria. Conserva su estado cerca de los bordes al escuchar solo un tramo.
+    contributors = (any(clip.media.has_audio for clip in clips)
+                    + sum(overlay_span(layer, length) > 0 for layer in layers)
+                    + sum(part.start < length for track in tracks for part in track.clips)) if mix else 0
+    context = 0.1 if fragment and contributors > 1 else 0
+    rate = 48000 if stereo else 16000
+    first_sample, last_sample = round(start * rate), round(end * rate)
+    fps = edit.fps
+    origin = 0
+    spans = None
+    bounds = None
+    if fragment:
+        begin = max(0, min(round(length * fps) - 1, math.floor((first_sample / rate - context) * fps + 1e-9)))
+        limit = min(length, max(end, last_sample / rate) + context)
+        finish = max(begin + 1, math.ceil(limit * fps - 1e-9))
+        origin = begin
+        if main:
+            windows, origin = _span_window(clips, fps, begin, finish)
+            spans = tuple(ClipSpan(_slice_audio_clip(span.clip, first - span.start, frames, fps),
+                                   first - origin, frames, overlap) for span, first, frames, overlap in windows)
+            clips = tuple(span.clip for span in spans)
+        bounds = (origin / fps, limit)
+    args, filters, audio = _ffmpeg(tools), [], []
+    index = 0
+    if main:
+        primary, index = primary_tracks(args, filters, clips, fps, use_volume=mix, spans=spans)
+        if primary:
+            audio.append(primary)
+    window = bounds or (0, length)
+    working = (TemporaryDirectory(prefix="mvs-ciclo-audio-", dir=target.parent) if any(layer.loop for layer in layers)
+               else nullcontext(target.parent))
+    with working as directory:
+        cycles = _prepare_overlay_cycles(tools, layers, window, fps, Path(directory), cancel)
+        for layer, offset, span in _layer_window(layers, *window):
+            cycle = cycles.get(_cycle_key(layer, fps, None)) if layer.loop is not None else None
+            _layer_input(args, layer, seek=layer.source_start + offset, cycle=cycle, fps=fps, offset=offset, span=span)
+            audio.append(_layer_audio(filters, layer, index, span, fps=fps, offset=offset))
+            index += 1
+        audio.extend(_additional_audio(args, filters, tracks, length, index, isolated=not mix, fragment=bounds))
+        stream = _mix_audio(filters, audio, limit_single=contributors > 1)
+        if stream is None and fragment is None:
+            raise MediaError("La fuente elegida no contiene audio dentro del montaje.")
+        ratio = 48000 // rate
+        origin_sample = origin * (48000 // fps)
+        skip = first_sample - origin_sample // ratio
+        samples = max(1, last_sample - first_sample)
+        pad = origin_sample % ratio
+        inlet = f"[{stream}]apad" if stream else "anullsrc=r=48000:cl=stereo"
+        # La conversión a mono empieza en la misma rejilla de 16 kHz que el WAV completo.
+        phase = f",adelay={pad}S:all=1" if pad else ""
+        layout = "stereo" if stereo else "mono"
+        filters.append(f"{inlet}{phase},aformat=sample_rates={rate}:channel_layouts={layout},"
+                       f"atrim=start_sample={skip}:end_sample={skip + samples},asetpts=PTS-STARTPTS[voice]")
+        capture([*args, *graph_option(target.with_suffix(".ffgraph"), filters), "-map", "[voice]",
+                 "-ac", "2" if stereo else "1", "-ar", str(rate), "-c:a", "pcm_s16le", target], cancel)
+
+
+def preview_bounds(edit, start, end):
+    if not (math.isfinite(start) and math.isfinite(end)):
+        raise MediaError("Revisa los tiempos del tramo.")
+    first, last = round(start * edit.fps), round(end * edit.fps)
+    if not 0 <= first < last <= round(edit.duration * edit.fps):
+        raise MediaError("El fin debe ser posterior al inicio y quedar dentro del video.")
+    return first / edit.fps, last / edit.fps
+
+
+def _span_window(clips, fps, begin, end):
+    spans = [s for s in montage(clips, fps) if s.start < end and s.start + s.frames > begin]
+    # Mantén el cruce completo si uno de los límites cae dentro de una transición.
+    origin = min(begin, spans[1].start) if len(spans) > 1 else begin
+    if len(spans) > 1:
+        end = max(end, spans[-2].start + spans[-2].frames + 1)
+    result = []
+    for i, span in enumerate(spans):
+        start = max(origin, span.start)
+        frames = min(end, span.start + span.frames) - start
+        result.append((span, start, frames, span.overlap if i + 1 < len(spans) else 0))
+    return result, origin
+
+
+def _preview_spans(edit, first, last):
+    fps = edit.fps
+    begin, end = round(first * fps), round(last * fps)
+    windows, origin = _span_window(edit.clips, fps, begin, end)
+    spans = tuple(ClipSpan(_slice_clip(span.clip, start - span.start, frames, fps), start - origin, frames, overlap)
+                  for span, start, frames, overlap in windows)
+    return spans, begin - origin
+
+
+def command(tools, edit, target, preview, encoder=H264Encoder.CPU, *, fragment=None, cycles=None):
+    width, height = edit.dimensions()
+    first, last = fragment or (0, edit.duration)
+    length = last - first
+    args = _ffmpeg(tools)
+    filters = []
+    spans, skip = _preview_spans(edit, first, last) if fragment else (None, 0)
+    clips = tuple(s.clip for s in spans) if spans else edit.clips
+    primary_audio, index = primary_tracks(args, filters, clips, edit.fps, dimensions=(width, height), spans=spans)
+    video = "base"
+    if fragment:
+        filters.append(f"[base]trim=start_frame={skip}:end_frame={skip + round(length * edit.fps)},"
+                       "setpts=PTS-STARTPTS[excerpt]")
+        video = "excerpt"
+        if primary_audio:
+            filters.append(f"[base_audio]atrim=start={skip / edit.fps:.6f}:duration={length:.6f},"
+                           "asetpts=PTS-STARTPTS[excerpt_audio]")
+            primary_audio = "excerpt_audio"
+    audio = [primary_audio] if primary_audio else []
+    for layer, offset, span in _layer_window(edit.overlays, first, last):
+        cycle = None
+        if layer.loop is not None:
+            if cycles is None:
+                raise MediaError("Falta preparar el ciclo de la superposición.")
+            cycle = cycles[_cycle_key(layer, edit.fps, (width, height))]
+        video = _visual_layer(args, filters, video, index, layer, (width, height), start=layer.start, span=span,
+                              seek=layer.source_start + (0 if layer.media.still else offset),
+                              cycle=cycle, fps=edit.fps, offset=offset)
+        if layer.media.has_audio:
+            audio.append(_layer_audio(filters, layer, index, span, fps=edit.fps, offset=offset))
+        index += 1
+    audio.extend(_additional_audio(args, filters, edit.audio_tracks, edit.duration, index, fragment=fragment))
+    if edit.cues or edit.titles:
+        text = f"settb=AVTB,setpts=PTS+{first:.6f}/TB,ass=edit.ass,setpts=PTS-STARTPTS" if first else "ass=edit.ass"
+        filters.append(f"[{video}]{text}[captioned]")
+        video = "captioned"
+    stream = _mix_audio(filters, audio)
+    args.extend([*graph_option(target.with_suffix(".ffgraph"), filters), "-map", f"[{video}]"])
+    if stream:
+        args.extend(["-map", f"[{stream}]", "-c:a", "aac", "-b:a", "160k"])
+    args.extend(["-t", f"{length:.6f}", "-map_metadata", "-1", *_video_options(encoder, preview),
+                 "-movflags", "+faststart", "-progress", "pipe:1", target])
+    return args
+
+
+def frame_time(edit, position):
+    frame = min(round(edit.duration * edit.fps) - 1, math.floor(position * edit.fps + 1e-7))
+    return max(0, frame) / edit.fps
+
+
+def caption_frame_time(edit, position):
+    """Elige el fotograma más cercano que contiene texto de subtítulos."""
+    time = frame_time(edit, position)
+    current = round(time * edit.fps)
+    last_frame = round(edit.duration * edit.fps) - 1
+    nearest = None
+    for start, end in caption_intervals(edit.cues, edit.style, visible_only=True):
+        first = math.ceil(start * edit.fps - 1e-7)
+        last = min(last_frame, math.ceil(end * edit.fps - 1e-7) - 1)
+        if first <= current <= last:
+            return time
+        if first <= last:
+            candidate = max(first, min(last, current))
+            if nearest is None or abs(candidate - current) < abs(nearest - current):
+                nearest = candidate
+    return time if nearest is None else nearest / edit.fps
+
+
+def _slice_clip(clip, offset, frames, fps):
+    length = min(clip.duration, frames / fps)
+    start = min(clip.start + offset / fps, clip.end - length)
+    return replace(clip, start=start, end=min(clip.end, start + length))
+
+
+def _slice_audio_clip(clip, offset, frames, fps):
+    start = clip.start + offset / fps
+    return replace(clip, start=start, end=min(clip.end, start + frames / fps))
+
+
+def _frame_inputs(edit, time):
+    spans = montage(edit.clips, edit.fps)
+    index, _ = clip_at(edit.clips, time, edit.fps)
+    span = spans[index]
+    local = round(time * edit.fps) - span.start
+    if index > 0 and local < spans[index - 1].overlap:
+        previous = spans[index - 1]
+        overlap = previous.overlap
+        outgoing = _slice_clip(previous.clip, previous.frames - overlap, overlap, edit.fps)
+        incoming = _slice_clip(span.clip, 0, overlap + 1, edit.fps)
+        return (ClipSpan(outgoing, 0, overlap, overlap), ClipSpan(incoming, 0, overlap + 1, 0)), local
+    return (ClipSpan(_slice_clip(span.clip, local, 1, edit.fps), 0, 1, 0),), 0
+
+
+@dataclass(frozen=True)
+class CaptionFrame:
+    background: bytes
+    captions: bytes
+    titles: bytes
+    title_planes: tuple[tuple[int, bytes], ...] = ()
+
+
+def render_frame(tools, edit, position, cancel, *, separate_text=False, editable_titles=False):
+    """Compone el fotograma y, para posicionar subtítulos, entrega el texto en capas PNG."""
+    edit.validate()
+    time = frame_time(edit, position)
+    args = _ffmpeg(tools)
+    filters = []
+    dimensions = edit.dimensions()
+    spans, local = _frame_inputs(edit, time)
+    clips = tuple(span.clip for span in spans)
+    primary_tracks(args, filters, clips, edit.fps, dimensions=dimensions, include_audio=False, spans=spans)
+    filters.append(f"[base]trim=start_frame={local},setpts=PTS-STARTPTS[still]")
+    video = "still"
+    active = [layer for layer in edit.overlays if layer.start <= time < layer.start + overlay_span(layer, edit.duration)]
+    for index, layer in enumerate(active, len(clips)):
+        last = max(layer.source_start, layer.media.duration - 1 / max(1, layer.media.fps))
+        elapsed = time - layer.start
+        cycle_frame = cycle_frame_offset(layer.loop, edit.fps, elapsed) if layer.loop is not None else None
+        seek = (layer.source_start if cycle_frame is not None else
+                0 if layer.media.still else min(layer.source_start + elapsed, last))
+        video = _visual_layer(args, filters, video, index, layer, dimensions, start=0, span=0.25, seek=seek,
+                              fps=edit.fps, cycle_frame=cycle_frame)
+    with TemporaryDirectory(prefix="mvs-frame-") as directory:
+        work = Path(directory)
+        # AVTB usa microsegundos. El margen evita truncar el primer milisegundo de un subtítulo.
+        text_pts = round(time * 1_000_000) + 1
+        outputs = {"frame": video}
+        title_outputs = []
+        if separate_text or editable_titles:
+            width, height = dimensions
+            text = [("captions", edit.cues, ())]
+            if editable_titles:
+                for index, title in enumerate(edit.titles):
+                    if title.start <= time < title.end:
+                        name = f"title{index}"
+                        text.append((name, (), (title,)))
+                        title_outputs.append((index, name))
+            else:
+                text.append(("titles", (), edit.titles))
+            for name, cues, titles in text:
+                if cues or titles:
+                    write_ass(work / f"{name}.ass", cues, width, height, edit.style, titles=titles,
+                              caption_height=edit.caption_height, full_rgb=bool(cues))
+                    # El lienzo lee los subtítulos sobre negro transparente como alfa premultiplicado.
+                    color_range = "setparams=range=full," if cues else ""
+                    filters.append(f"color=c=black@0.0:s={width}x{height}:r={edit.fps},format=rgba,"
+                                   f"{color_range}settb=AVTB,setpts=PTS+{text_pts},ass={name}.ass:alpha=1,"
+                                   f"setpts=PTS-STARTPTS[{name}]")
+                    outputs[name] = name
+        elif edit.cues or edit.titles:
+            write_ass(work / "edit.ass", edit.cues, *dimensions, edit.style, titles=edit.titles,
+                      caption_height=edit.caption_height)
+            filters.append(f"[{video}]settb=AVTB,setpts=PTS+{text_pts},ass=edit.ass,setpts=PTS-STARTPTS[captioned]")
+            outputs["frame"] = "captioned"
+        args.extend(graph_option(work / "frame.ffgraph", filters))
+        paths = {}
+        for name, stream in outputs.items():
+            path = work / f"{name}.png"
+            paths[name] = path
+            args.extend(["-map", f"[{stream}]", "-frames:v", "1", "-threads", "1", path])
+        capture(args, cancel, cwd=work)
+        if not all(path.is_file() for path in paths.values()):
+            raise MediaError("No se pudo obtener el fotograma para el monitor.")
+        data = {name: path.read_bytes() for name, path in paths.items()}
+        if separate_text or editable_titles:
+            return CaptionFrame(data["frame"], data.get("captions", b""), data.get("titles", b""),
+                                tuple((index, data[name]) for index, name in title_outputs))
+        return data["frame"]
+
+
+def _render_mp4(tools, edit, output, cancel, progress, preview, encoder, fragment=None, *, cycles=None):
+    if cancel.is_set():
+        raise Cancelled("Exportación cancelada.")
+    work = output.parent
+    options = {"fragment": fragment} if fragment else {}
+    if cycles:
+        options["cycles"] = cycles
+    cmd = command(tools, edit, output, preview, encoder, **options)
+    inputs = cmd.count("-i")
+    units = windows_command_units(cmd)
+    logging.getLogger(__name__).debug("Render MP4: %d entradas, %d unidades UTF-16 para Windows", inputs, units)
+    if os.name == "nt" and units > 32_767:
+        raise MediaError(f"El montaje supera el límite de Windows para iniciar FFmpeg. "
+                         f"La orden ocupa {units} de 32767 unidades y contiene {inputs} entradas.")
+    log = work / "error.txt"
+    stats = work / "progress.txt"
+    with log.open("wb") as stderr, stats.open("wb") as stdout, stats.open("rb") as updates:
+        with popen(cmd, cwd=work, stdout=stdout, stderr=stderr) as process:
+            last = -1
+            first, last_time = fragment or (0, edit.duration)
+            length = last_time - first
+            while process.poll() is None:
+                if cancel.wait(0.15):
+                    if process.poll() is None:
+                        process.kill()
+                    process.wait()
+                    raise Cancelled("Exportación cancelada.")
+                for line in progress_updates(updates):
+                    key, _, value = line.strip().partition(b"=")
+                    if key == b"out_time_us" and value.isdigit():
+                        percent = min(98, int(int(value) / (length * 10000)))
+                        if percent > last:
+                            progress(percent)
+                            last = percent
+            returncode = process.returncode
+    if cancel.is_set():
+        raise Cancelled("Exportación cancelada.")
+    if returncode:
+        detail = error_message(log_tail(log))
+        if "No such filter" in detail and (edit.cues or edit.titles):
+            raise MediaError("FFmpeg necesita el filtro ASS (libass) para incorporar textos y subtítulos.")
+        raise _RenderFailed(detail)
+    try:
+        result = tools.probe(output, cancel)
+    except Cancelled:
+        raise
+    except (FileNotFoundError, MediaError) as error:
+        raise _RenderFailed(str(error)) from error
+    if not result.has_video or (result.width, result.height) != edit.dimensions():
+        raise _RenderFailed("El video generado no corresponde a la resolución solicitada.")
+    clips = (s.clip for s in _preview_spans(edit, *fragment)[0]) if fragment else edit.clips
+    expected_audio = (any(clip.media.has_audio for clip in clips)
+                      or any(layer.media.has_audio and layer.start + overlay_span(layer, last_time) > max(first, layer.start)
+                             for layer in edit.overlays)
+                      or any(not track.muted and any(sound.start < last_time and sound.end > first for sound in track.clips)
+                             for track in edit.audio_tracks))
+    if result.has_audio != expected_audio or abs(result.duration - length) > max(0.1, 2 / edit.fps):
+        raise _RenderFailed("La duración o las pistas de audio del archivo no coinciden con la edición.")
+
+
+def export_mp4(tools, edit, destination, cancel, progress, *, preview=False, overwrite=False,
+               encoder=H264Encoder.CPU, on_encoder=None, fragment=None):
+    edit.validate()
+    if fragment is not None:
+        if not preview:
+            raise MediaError("Los tramos solo se usan en la vista previa.")
+        fragment = preview_bounds(edit, *fragment)
+        start, end = fragment
+        edit = replace(edit, cues=tuple(c for c in edit.cues if c.start < end and c.end > start),
+                       titles=tuple(t for t in edit.titles if t.start < end and t.end > start))
+    validate_mp4_name(destination)
+    target = Path(destination).resolve()
+    validate_mp4_name(target)
+    sources = [clip.media.path for clip in edit.clips]
+    sources.extend(layer.media.path for layer in edit.overlays)
+    sources.extend(sound.media.path for _, _, sound in audio_items(edit.audio_tracks))
+    protect_sources(target, sources)
+    if target.exists() and not overwrite:
+        raise MediaError("El archivo de destino ya existe.")
+    if cancel.is_set():
+        raise Cancelled("Exportación cancelada.")
+    encoder = H264Encoder.CPU if preview else H264Encoder(encoder)
+    if encoder == H264Encoder.QUICK_SYNC and not quick_sync_available(tools, edit.dimensions(), edit.fps, cancel):
+        encoder = H264Encoder.CPU
+
+    with TemporaryDirectory(prefix="mvs-render-", dir=target.parent) as temporary:
+        work = Path(temporary)
+        output = work / "output.mp4"
+        if edit.cues or edit.titles:
+            write_ass(work / "edit.ass", edit.cues, *edit.dimensions(), edit.style, titles=edit.titles,
+                      caption_height=edit.caption_height)
+        if on_encoder is not None:
+            on_encoder(encoder)
+        cycles = _prepare_overlay_cycles(tools, edit.overlays, fragment or (0, edit.duration), edit.fps,
+                                         work, cancel, edit.dimensions())
+        options = {"cycles": cycles} if cycles else {}
+        try:
+            _render_mp4(tools, edit, output, cancel, progress, preview, encoder, fragment, **options)
+        except _RenderFailed:
+            if cancel.is_set():
+                raise Cancelled("Exportación cancelada.") from None
+            if encoder != H264Encoder.QUICK_SYNC:
+                raise
+            output.unlink(missing_ok=True)
+            progress(0)
+            if on_encoder is not None:
+                on_encoder(H264Encoder.CPU)
+            _render_mp4(tools, edit, output, cancel, progress, preview, H264Encoder.CPU, **options)
+        if cancel.is_set():
+            raise Cancelled("Exportación cancelada.")
+        publish_output(output, target, overwrite)
+    progress(100)
+    return target
+
+
+def render_meme_preview(tools, layer, fps, target, cancel, progress):
+    isolated = replace(layer, start=0, scale=100, x=50, y=50)
+    length = min(MEME_PREVIEW_SECONDS, overlay_span(isolated, MEME_PREVIEW_SECONDS))
+    if length <= 0:
+        raise MediaError("Selecciona un tramo válido del meme.")
+    duration = max(1, math.ceil(length * fps - 1e-7)) / fps
+    width, height = 640, PREVIEW_EDGE
+    with TemporaryDirectory(prefix="mvs-fondo-meme-", dir=target.parent) as directory:
+        background = Path(directory) / "fondo.ppm"
+        background.write_bytes(f"P6\n{width} {height}\n255\n".encode("ascii") + bytes((76, 80, 90)) * (width * height))
+        base = Media(background, 0, width, height, 0, False, still=True)
+        edit = Edit(base, 0, duration, edge=PREVIEW_EDGE, fps=fps, overlay=replace(isolated, duration=length))
+        return export_mp4(tools, edit, target, cancel, progress, preview=True)
