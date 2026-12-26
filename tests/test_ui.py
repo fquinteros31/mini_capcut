@@ -5557,6 +5557,7 @@ class InterfaceTests(unittest.TestCase):
                 app.processEvents()
 
     def test_saved_export_profile_applies_in_a_new_window_and_exports_its_format(self):
+        import json
         from threading import Event
 
         from PySide6.QtCore import QSettings
@@ -5600,8 +5601,20 @@ class InterfaceTests(unittest.TestCase):
             finally:
                 discard_and_close(first)
 
+            legacy = QSettings(str(root / "settings.ini"), QSettings.Format.IniFormat)
+            stored = json.loads(legacy.value("export/profiles", "{}", str))
+            stored["Antiguo"] = {"aspect": "16:9", "edge": 480, "fps": 24, "encoder": H264Encoder.QUICK_SYNC.value}
+            legacy.setValue("export/profiles", json.dumps(stored))
+            legacy.sync()
+
             second = open_window()
             try:
+                choose(second, "Antiguo")
+                old_edit = second.snapshot_edit()
+                self.assertEqual((old_edit.aspect, old_edit.edge, old_edit.fps), ("16:9", 480, 24))
+                self.assertEqual((old_edit.custom_width, old_edit.custom_height), (0, 0))
+                self.assertEqual(old_edit.dimensions(), (854, 480))
+                self.assertEqual(second.inspector.export_encoder.currentData(), H264Encoder.QUICK_SYNC.value)
                 second.inspector.export_encoder.setCurrentIndex(1)
                 choose(second, "Redes")
                 edit = second.snapshot_edit()
@@ -5613,7 +5626,7 @@ class InterfaceTests(unittest.TestCase):
                 self.assertEqual((result.width, result.height, result.fps), (*edit.dimensions(), 25))
                 with patch("mi_video_studio.ui.export_profiles.QInputDialog.getItem", return_value=("Redes", True)):
                     choose(second, "Quitar perfil guardado…")
-                self.assertEqual(second.export_profiles.saved_profiles(), {})
+                self.assertEqual(tuple(second.export_profiles.saved_profiles()), ("Antiguo",))
             finally:
                 discard_and_close(second)
                 app.processEvents()
@@ -6889,3 +6902,163 @@ class InterfaceTests(unittest.TestCase):
                     discard_and_close(window)
                     QTest.qWait(50)
                     app.processEvents()
+
+    def test_export_summary_shows_rescale_space_and_exclusive_quality_options(self):
+        from types import SimpleNamespace
+
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication, QFileDialog
+
+        from mi_video_studio.edit_settings import ExportOptions, H264Encoder, estimate_export_bytes
+        from mi_video_studio.render import Edit
+        from mi_video_studio.ui.export_dialog import ExportSummaryDialog, size_text
+
+        app = QApplication.instance() or QApplication([])
+        tools = Tools.detect()
+        with TemporaryDirectory(prefix="mvs-e09-interfaz-") as directory:
+            root = Path(directory).resolve()
+            source = root / "base.mp4"
+            capture([tools.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=blue:s=160x90:r=30:d=2",
+                     "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2",
+                     "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", source])
+            media = tools.probe(source)
+            edit = Edit(media, 0, 2, edge=0, fps=30, custom_width=1080, custom_height=1920)
+            dialog = ExportSummaryDialog(None, edit, H264Encoder.CPU, tools)
+            dialog.show()
+
+            def wait_review():
+                deadline = time.monotonic() + 10
+                while dialog.jobs.cancel is not None and time.monotonic() < deadline:
+                    QTest.qWait(20)
+                self.assertIsNone(dialog.jobs.cancel)
+
+            try:
+                wait_review()
+                self.assertTrue(dialog.ready)
+                self.assertIn("160 × 90", dialog.rescale.text())
+                self.assertIn("1080 × 1920", dialog.rescale.text())
+                self.assertIn("no añade detalle", dialog.rescale.text())
+                self.assertFalse(dialog.confirm.isEnabled())
+                self.assertEqual(dialog.export_options, ExportOptions())
+                self.assertFalse(dialog.quality_value.isEnabled())
+                self.assertFalse(dialog.bitrate.isEnabled())
+
+                target = root / "exportar.mp4"
+                with patch("mi_video_studio.ui.export_dialog.shutil.disk_usage",
+                           return_value=SimpleNamespace(free=1000)), \
+                        patch.object(QFileDialog, "getSaveFileName", return_value=(str(target), "")):
+                    dialog._choose_target()
+                    self.assertIn("No hay espacio libre suficiente", dialog.size_label.text())
+                    self.assertFalse(dialog.confirm.isEnabled())
+                    dialog.rate_control.setCurrentIndex(dialog.rate_control.findData("bitrate"))
+                    self.assertEqual(dialog.export_options.mode, "bitrate")
+                    self.assertFalse(dialog.quality_value.isEnabled())
+                    self.assertTrue(dialog.bitrate.isEnabled())
+                    dialog.bitrate.setValue(4000)
+                    self.assertEqual(dialog.export_options.bitrate_kbps, 4000)
+                    self.assertIn("Estimación para bitrate fijo", dialog.size_label.text())
+                    self.assertIn("No hay espacio libre suficiente", dialog.size_label.text())
+                with patch("mi_video_studio.ui.export_dialog.shutil.disk_usage",
+                           return_value=SimpleNamespace(free=10 * 1024 * 1024 * 1024)):
+                    dialog._refresh_space()
+                estimate = estimate_export_bytes(2, 4000, 160)
+                self.assertIn(size_text(estimate), dialog.size_label.text())
+                self.assertTrue(dialog.confirm.isEnabled())
+                target.write_bytes(b"archivo anterior")
+                dialog._refresh_space()
+                self.assertIn("archivo anterior", dialog.size_label.text())
+
+                dialog.rate_control.setCurrentIndex(dialog.rate_control.findData("quality"))
+                self.assertEqual(dialog.export_options.mode, "quality")
+                self.assertTrue(dialog.quality_value.isEnabled())
+                self.assertFalse(dialog.bitrate.isEnabled())
+                dialog.quality_value.setValue(18)
+                self.assertEqual(dialog.export_options, ExportOptions("quality", crf=18))
+                self.assertIn("Calidad variable", dialog.size_label.text())
+                self.assertIn("depende del contenido", dialog.size_label.text())
+                dialog.rate_control.setCurrentIndex(dialog.rate_control.findData("default"))
+                self.assertFalse(dialog.quality_value.isEnabled())
+                self.assertFalse(dialog.bitrate.isEnabled())
+                self.assertEqual(dialog.export_options, ExportOptions())
+            finally:
+                dialog.reject()
+                wait_review()
+                dialog.deleteLater()
+                app.processEvents()
+
+    def test_inspector_custom_size_validates_odd_values_and_scales_preview(self):
+        from PySide6.QtWidgets import QApplication
+
+        from mi_video_studio.media import Media
+        from mi_video_studio.render import Edit
+        from mi_video_studio.ui.inspector import Inspector
+
+        app = QApplication.instance() or QApplication([])
+        media = Media(Path("video.mp4"), 2, 160, 90, 30, True)
+        messages = []
+        inspector = Inspector(lambda: None, lambda: None, lambda: None, lambda *_: None, lambda *_: None)
+        inspector.validation_failed.connect(messages.append)
+        editor = Edit(media, 0, 2, edge=0, fps=30, custom_width=1080, custom_height=1920)
+        inspector.set_clips(editor.clips)
+        inspector.set_canvas(editor)
+        self.assertTrue(inspector.custom_size.isChecked())
+        self.assertFalse(inspector.aspect.isEnabled())
+        self.assertEqual(inspector.snapshot(()).dimensions(), (1080, 1920))
+        preview = inspector.snapshot((), preview=True)
+        self.assertEqual(preview.dimensions(), (360, 640))
+        inspector.custom_width.setValue(1081)
+        self.assertTrue(messages)
+        self.assertEqual(inspector.custom_width.value(), 1080)
+        self.assertEqual(inspector.snapshot(()).dimensions(), (1080, 1920))
+        inspector.custom_size.setChecked(False)
+        self.assertTrue(inspector.aspect.isEnabled())
+        self.assertEqual(inspector.custom_size_values(), (0, 0))
+        inspector.deleteLater()
+        app.processEvents()
+
+    def test_export_summary_reports_small_photo_scaling_without_promising_new_detail(self):
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication
+
+        from mi_video_studio.edit_settings import H264Encoder
+        from mi_video_studio.render import Edit
+        from mi_video_studio.ui.export_dialog import ExportSummaryDialog
+
+        app = QApplication.instance() or QApplication([])
+        tools = Tools.detect()
+        with TemporaryDirectory(prefix="mvs-e09-foto-") as directory:
+            root = Path(directory).resolve()
+            photo = root / "foto pequena.png"
+            capture([tools.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=green:s=160x90",
+                     "-frames:v", "1", photo])
+            media = tools.probe(photo)
+            self.assertTrue(media.still)
+            edit = Edit(media, 0, 2, edge=0, fps=30, custom_width=1080, custom_height=1920)
+            dialog = ExportSummaryDialog(None, edit, H264Encoder.QUICK_SYNC, tools)
+            dialog.show()
+
+            def wait_review():
+                deadline = time.monotonic() + 10
+                while dialog.jobs.cancel is not None and time.monotonic() < deadline:
+                    QTest.qWait(20)
+                self.assertIsNone(dialog.jobs.cancel)
+
+            try:
+                wait_review()
+                self.assertTrue(dialog.ready)
+                self.assertIn("160 × 90", dialog.rescale.text())
+                self.assertIn("1080 × 1920", dialog.rescale.text())
+                self.assertIn("Ampliar no añade detalle", dialog.rescale.text())
+                self.assertEqual(dialog.quality_value.minimum(), 1)
+                self.assertEqual(dialog.quality_value.value(), 23)
+                self.assertIn("Quick Sync", dialog.quality_label.text())
+                self.assertIn("no son equivalentes", dialog.quality_value.toolTip())
+                dialog.rate_control.setCurrentIndex(dialog.rate_control.findData("quality"))
+                dialog.quality_value.setValue(17)
+                self.assertEqual(dialog.export_options.qsv_quality, 17)
+                self.assertEqual(dialog.export_options.crf, 20)
+            finally:
+                dialog.reject()
+                wait_review()
+                dialog.deleteLater()
+                app.processEvents()

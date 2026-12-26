@@ -5,7 +5,7 @@ from functools import partial
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QInputDialog, QMenu, QMessageBox, QPushButton
 
-from ..edit_settings import ASPECTS, EXPORT_EDGES, EXPORT_FRAME_RATES, H264Encoder
+from ..edit_settings import ASPECTS, EXPORT_EDGES, EXPORT_FRAME_RATES, H264Encoder, valid_custom_size
 
 
 @dataclass(frozen=True)
@@ -14,18 +14,26 @@ class ExportProfile:
     edge: int
     fps: int
     encoder: str | None = None
+    custom_width: int = 0
+    custom_height: int = 0
 
     def __post_init__(self):
+        custom = (self.custom_width, self.custom_height)
         if not (isinstance(self.aspect, str) and self.aspect in ASPECTS
                 and type(self.edge) is int and self.edge in (0, *EXPORT_EDGES)
                 and type(self.fps) is int and self.fps in EXPORT_FRAME_RATES
-                and (self.encoder is None or self.encoder in tuple(H264Encoder))):
+                and (self.encoder is None or self.encoder in tuple(H264Encoder))
+                and (custom == (0, 0) or valid_custom_size(*custom))):
             raise ValueError("El perfil contiene ajustes de exportación inválidos.")
 
 
 PREDEFINED = {
     "Vertical 1080p (9:16)": ExportProfile("9:16", 1080, 30),
     "Horizontal 1080p (16:9)": ExportProfile("16:9", 1080, 30),
+    "Sugerencia Reels · 1080 × 1920": ExportProfile("9:16", 1080, 30),
+    "Sugerencia TikTok · 1080 × 1920": ExportProfile("9:16", 1080, 30),
+    "Sugerencia Facebook · 1920 × 1080": ExportProfile("16:9", 1080, 30),
+    "Sugerencia YouTube · 1920 × 1080": ExportProfile("16:9", 1080, 30),
 }
 SETTINGS_KEY = "export/profiles"
 
@@ -57,7 +65,8 @@ class ExportProfiles(QPushButton):
     def _populate(self):
         self.entries.clear()
         profiles = self.saved_profiles()
-        for heading, entries in (("Predefinidos", PREDEFINED), ("Guardados", profiles)):
+        for heading, entries in (("Predefinidos y sugerencias para redes (orientativas, no límites oficiales)",
+                                  PREDEFINED), ("Guardados", profiles)):
             if entries:
                 self.entries.addSection(heading)
                 for name, profile in entries.items():
@@ -90,8 +99,14 @@ class ExportProfiles(QPushButton):
                 QMessageBox.StandardButton.Yes):
             return
         inspector = self.window.inspector
-        profiles[name] = ExportProfile(inspector.aspect.currentData(), inspector.edge.currentData(),
-                                       inspector.fps.currentData(), inspector.export_encoder.currentData())
+        width, height = inspector.custom_size_values()
+        try:
+            profiles[name] = ExportProfile(inspector.aspect.currentData(), inspector.edge.currentData(),
+                                           inspector.fps.currentData(), inspector.export_encoder.currentData(),
+                                           width, height)
+        except ValueError as error:
+            QMessageBox.warning(self, "Guardar perfil", str(error))
+            return
         if self._store(profiles):
             self.window.statusBar().showMessage(f"Perfil guardado · {name}")
 

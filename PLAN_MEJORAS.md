@@ -4,7 +4,7 @@ Revisión del código fuente local del 14 de diciembre de 2026. El código revis
 
 ## Cómo empezar
 
-**A01–A08, B01–B08, C01–C07, D01–D07 y E01–E08 implementadas. Quedan pendientes la evaluación visual en movimiento de D04 y la validación con voz chilena de D05. Siguiente entrega → E09, calidad, tamaño y perfiles de exportación para redes.**
+**A01–A08, B01–B08, C01–C07, D01–D07 y E01–E09 implementadas. Quedan pendientes la evaluación visual en movimiento de D04 y la validación con voz chilena de D05. Siguiente entrega → E10, cola de exportación y versiones del mismo proyecto.**
 
 **Ajustes solicitados antes de continuar D03.** La biblioteca del proyecto permite quitar un medio en uso con confirmación y Deshacer. Los menús de medios y bloques ofrecen el acceso al recorte de personas y al chroma verde. El menú de la fila de una capa permite quitar esa capa. Una superposición añadida al final se coloca antes para que quede visible. El monitor refresca el montaje al salir del lienzo y al mover el cabezal. La línea de tiempo tiene reproducción y pausa de la edición. El atajo Esc actúa también con la ventana de video en pantalla completa. Estos ajustes amplían C02, C03 y C04 y aprovechan el chroma de D03. D04 conserva las mejoras de calidad del recorte.
 
@@ -421,12 +421,13 @@ Pasaron 91 pruebas dirigidas: tres nuevas de atenuación y silencios, dos nuevas
 
 Pasaron 38 pruebas dirigidas: tres nuevas de perfiles, plantillas, render en 9:16 y 16:9, copia transportable y conservación al quitar perfiles; dos nuevas de interfaz; y regresiones de plantillas, copia de proyectos, proyectos y títulos. Queda pendiente la regresión completa, probar logos reales con transparencia y tamaños grandes, fuentes instaladas en otro Windows y revisar los controles en una ventana física.
 
-### [ ] E09 · Calidad, tamaño y perfiles de exportación para redes
+### [x] E09 · Calidad, tamaño y perfiles de exportación para redes
 
-1. En `ui/export_profiles.py` ampliar los dos perfiles iniciales con nombres y dimensiones sugeridas editables para Reels, TikTok, Facebook y YouTube. No afirmar que son límites oficiales. Conservar perfiles del usuario y selección de codificador por equipo.
-2. Crear opciones de salida independientes de la edición cuando no afecten al lienzo. En `render._video_options` conservar el modo actual predeterminado y hacer calidad constante y bitrate objetivo mutuamente exclusivos. Traducir por codificador y comprobar el respaldo CPU. No equiparar escalas de calidad entre CPU y Quick Sync. Ofrecer otros códecs solo tras prueba real y compatibilidad del contenedor.
-3. En `ui/export_dialog.py` mostrar dimensiones, FPS, posible reescalado, espacio disponible y estimación para bitrate fijo, en bytes aproximados = segundos × (bits/s de video + bits/s de audio activo) / 8 más margen de contenedor. Para calidad variable indicar que el tamaño depende del contenido. Verificar espacio para temporal y archivo anterior si se reemplaza.
-4. En otra tarea añadir tamaño personalizado par dentro de los límites del motor. Aplicar en `Edit.dimensions`, inspector, vista, proyectos y lotes. Probar perfiles antiguos, salida 1080 × 1920, dimensiones impares, foto pequeña sin prometer detalle nuevo, falta de espacio, fallo de Quick Sync y cancelación. Validar con FFprobe y decodificación.
+**Implementada y verificada el 26 de diciembre de 2026.** `ui/export_profiles.py` conserva los dos perfiles iniciales y agrega sugerencias orientativas para Reels, TikTok, Facebook y YouTube, sin declarar límites oficiales. Los perfiles guardados antiguos siguen cargando con tamaño automático y conservan el codificador elegido; el nuevo formato admite dimensiones personalizadas pares.
+
+`edit_settings.ExportOptions` define los modos de salida independientes del `.mvs`: predeterminado, calidad constante y bitrate objetivo mutuamente exclusivos, con CRF para CPU y `global_quality` para Quick Sync sin equiparar escalas. `render._video_options` traduce cada modo por codificador y `export_mp4` conserva la opción en el respaldo CPU; no se añadieron códecs sin prueba y compatibilidad. El resumen de exportación muestra dimensiones, FPS, reescalado, aviso al ampliar medios pequeños, espacio libre, archivo anterior conservado al reemplazar y estimación para bitrate fijo con margen de contenedor; en calidad variable indica que el tamaño depende del contenido.
+
+El tamaño personalizado par se aplica en `Edit.dimensions`, validación, vista previa escalada, inspector, perfiles guardados, serialización `.mvs` versión 34 y lotes. Pasaron 91 pruebas dirigidas: seis nuevas de opciones, perfiles, estimación, exportación 1080 × 1920 con FFprobe y decodificación, cancelación, respaldo CPU y lotes; tres nuevas de interfaz para opciones exclusivas, espacio, reescalado de foto pequeña e inspector; y regresiones de exportación, revisión, lotes, proyectos, copia de proyectos y perfiles guardados. No se ejecutó la regresión completa ni una exportación real con Quick Sync usando los nuevos modos.
 
 ### [ ] E10 · Cola de exportación y versiones del mismo proyecto
 

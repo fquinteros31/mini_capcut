@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QCheckBox, QCo
 
 from ..media import MediaError
 from ..edit_settings import (ASPECTS, DEFAULT_CANVAS_BACKGROUND, EXPORT_EDGES, EXPORT_ENCODERS, EXPORT_FRAME_RATES,
-                             PREVIEW_EDGE, H264Encoder)
+                             MAX_CUSTOM_DIMENSION, MIN_CUSTOM_DIMENSION, PREVIEW_EDGE, H264Encoder)
 from ..overlay_geometry import OverlayAnimation, OverlayLoop
 from ..render import DEFAULT_CHROMA, Edit
 from ..sequence import VideoClip
@@ -85,6 +85,23 @@ class Inspector(QTabWidget):
         self.edge.setCurrentIndex(2)
         self.fps = options((value, str(value)) for value in EXPORT_FRAME_RATES)
         self.fps.setCurrentIndex(2)
+        self.custom_size = QCheckBox("Tamaño personalizado")
+        self.custom_width = QSpinBox()
+        self.custom_width.setRange(MIN_CUSTOM_DIMENSION, MAX_CUSTOM_DIMENSION)
+        self.custom_width.setSingleStep(2)
+        self.custom_width.setSuffix(" px")
+        self.custom_width.setValue(1080)
+        self.custom_width.setKeyboardTracking(False)
+        self.custom_width.setAccessibleName("Ancho personalizado")
+        self.custom_height = QSpinBox()
+        self.custom_height.setRange(MIN_CUSTOM_DIMENSION, MAX_CUSTOM_DIMENSION)
+        self.custom_height.setSingleStep(2)
+        self.custom_height.setSuffix(" px")
+        self.custom_height.setValue(1920)
+        self.custom_height.setKeyboardTracking(False)
+        self.custom_height.setAccessibleName("Alto personalizado")
+        self.custom_width.setEnabled(False)
+        self.custom_height.setEnabled(False)
         self.export_encoder = options((encoder.value, label) for encoder, label in EXPORT_ENCODERS.items())
         self.export_encoder.setToolTip("Quick Sync se comprueba al exportar. Si falla, el editor usa la CPU.")
         self.style = options((value, value) for value in STYLES)
@@ -95,7 +112,9 @@ class Inspector(QTabWidget):
         for label, widget in (("Inicio del recorte", self.start), ("Fin del recorte", self.end),
                               ("Volumen del clip", self.volume), ("Relación de aspecto", self.aspect),
                               ("Fondo del lienzo", self.background_color),
-                              ("Lado corto", self.edge), ("FPS", self.fps), ("Codificador MP4", self.export_encoder),
+                              ("Lado corto", self.edge), ("Tamaño personalizado", self.custom_size),
+                              ("Ancho personalizado", self.custom_width), ("Alto personalizado", self.custom_height),
+                              ("FPS", self.fps), ("Codificador MP4", self.export_encoder),
                               ("Subtítulos", self.style)):
             layout.addRow(label, widget)
         self.clip_adjustments = QPushButton("Imagen y transición…")
@@ -260,8 +279,12 @@ class Inspector(QTabWidget):
             widget.valueChanged.connect(lambda value, name=name: self._update_audio(name, value))
         self.canvas_fields = (self.aspect, self.edge, self.fps)
         self.canvas_indices = tuple(field.currentIndex() for field in self.canvas_fields)
+        self.custom_state = (False, 1080, 1920)
         for field in self.canvas_fields:
             field.currentIndexChanged.connect(self._canvas_changed)
+        self.custom_size.toggled.connect(self._canvas_changed)
+        self.custom_width.valueChanged.connect(self._canvas_changed)
+        self.custom_height.valueChanged.connect(self._canvas_changed)
         self.style.currentIndexChanged.connect(changed)
 
     def _valid(self, edit):
@@ -272,13 +295,44 @@ class Inspector(QTabWidget):
             return False
         return True
 
-    def _canvas_changed(self):
+    def _sync_custom_controls(self):
+        enabled = self.custom_size.isChecked()
+        self.custom_width.setEnabled(enabled)
+        self.custom_height.setEnabled(enabled)
+        self.aspect.setEnabled(not enabled)
+        self.edge.setEnabled(not enabled)
+
+    def custom_size_values(self):
+        if not self.custom_size.isChecked():
+            return 0, 0
+        return self.custom_width.value(), self.custom_height.value()
+
+    def _preview_custom_size(self):
+        width, height = self.custom_size_values()
+        if not width:
+            return 0, 0
+        edge = min(width, height)
+        if edge > PREVIEW_EDGE:
+            factor = PREVIEW_EDGE / edge
+            width = max(2, 2 * round(width * factor / 2))
+            height = max(2, 2 * round(height * factor / 2))
+        return width, height
+
+    def _canvas_changed(self, *_):
         if self.clips and not self._valid(self.snapshot(())):
             for field, index in zip(self.canvas_fields, self.canvas_indices):
                 with QSignalBlocker(field):
                     field.setCurrentIndex(index)
+            checked, width, height = self.custom_state
+            with QSignalBlocker(self.custom_size), QSignalBlocker(self.custom_width), QSignalBlocker(self.custom_height):
+                self.custom_size.setChecked(checked)
+                self.custom_width.setValue(width)
+                self.custom_height.setValue(height)
+            self._sync_custom_controls()
             return
         self.canvas_indices = tuple(field.currentIndex() for field in self.canvas_fields)
+        self.custom_state = (self.custom_size.isChecked(), self.custom_width.value(), self.custom_height.value())
+        self._sync_custom_controls()
         if self.clips:
             self.accepted_change.emit()
 
@@ -286,7 +340,14 @@ class Inspector(QTabWidget):
         for field, value in zip(self.canvas_fields, (edit.aspect, edit.edge, edit.fps)):
             with QSignalBlocker(field):
                 field.setCurrentIndex(field.findData(value))
+        with QSignalBlocker(self.custom_size), QSignalBlocker(self.custom_width), QSignalBlocker(self.custom_height):
+            custom = bool(edit.custom_width or edit.custom_height)
+            self.custom_size.setChecked(custom)
+            self.custom_width.setValue(edit.custom_width or 1080)
+            self.custom_height.setValue(edit.custom_height or 1920)
+        self._sync_custom_controls()
         self.canvas_indices = tuple(field.currentIndex() for field in self.canvas_fields)
+        self.custom_state = (self.custom_size.isChecked(), self.custom_width.value(), self.custom_height.value())
         self.set_background_color(edit.canvas_background)
 
     def set_background_color(self, color):
@@ -590,6 +651,7 @@ class Inspector(QTabWidget):
         clips = self.clips if clips is None else clips
         layers = self.layers if layers is None else layers
         tracks = self.audio_tracks if tracks is None else tracks
+        custom_width, custom_height = self._preview_custom_size() if preview else self.custom_size_values()
         return Edit.from_clips(clips, aspect=self.aspect.currentData(),
                                edge=PREVIEW_EDGE if preview else self.edge.currentData(), fps=self.fps.currentData(),
                                canvas_background=self.background_color.text(),
@@ -597,7 +659,7 @@ class Inspector(QTabWidget):
                                cues=cues, style=self.style.currentData(), titles=titles, caption_height=self.caption_height,
                                sound=tracks[0] if tracks else None, extra_audio=tracks[1:],
                                normalize_audio=self.normalize_audio, noise_reduction=self.noise_reduction,
-                               ducking=self.ducking)
+                               ducking=self.ducking, custom_width=custom_width, custom_height=custom_height)
 
     def set_caption_style(self, style):
         with QSignalBlocker(self.style):

@@ -1,6 +1,6 @@
 # Formato de proyecto `.mvs`
 
-El documento usa JSON UTF-8 con `format` igual a `mi-video-studio`. El editor abre las versiones 1 a 33 y guarda en la mínima que representa el proyecto.
+El documento usa JSON UTF-8 con `format` igual a `mi-video-studio`. El editor abre las versiones 1 a 34 y guarda en la mínima que representa el proyecto.
 
 | Versión | Datos incorporados |
 | --- | --- |
@@ -37,6 +37,7 @@ El documento usa JSON UTF-8 con `format` igual a `mi-video-studio`. El editor ab
 | 31 | Normalización opcional de la mezcla de audio. |
 | 32 | Reducción de ruido del audio del montaje. |
 | 33 | Atenuación automática de una pista o del video principal con una fuente de voz. |
+| 34 | Tamaño personalizado par del lienzo. |
 
 | Campo | Contenido |
 | --- | --- |
@@ -54,6 +55,7 @@ El documento usa JSON UTF-8 con `format` igual a `mi-video-studio`. El editor ab
 | Colocación de `transform` | Desde la versión `26`, `scale` es un entero de `25` a `200` y `opacity` de `0` a `100`, ambos en porcentaje. `offset_x` y `offset_y` son enteros de `−100` a `100` y desplazan desde el centro en porcentaje del ancho o de la altura del lienzo. Los valores positivos desplazan hacia la derecha y hacia abajo. Se omiten los valores predeterminados `100`, `100`, `0` y `0`, respectivamente. |
 | `transition` | Transición opcional del clip al siguiente. Contiene `kind` (`fade`, `fadeblack`, `wipeleft`, `wiperight` o `slideleft`) y la duración solicitada en `seconds`. Se guarda junto a `look`. Disponible desde la versión `4`; `slideleft` requiere la versión `28`. |
 | `edit.aspect`, `edit.edge`, `edit.fps` | Proporción, resolución del lado corto y cuadros por segundo de salida. El lado corto `0` conserva el del origen. |
+| `edit.custom_width`, `edit.custom_height` | Desde la versión `34`, dimensiones personalizadas pares entre `2` y `8192` píxeles que sustituyen el cálculo por proporción y lado corto. Se guardan juntos y se omiten cuando el tamaño es automático. |
 | `edit.canvas_background` | Color de fondo RGB en formato `#RRGGBB`. Disponible desde la versión `26`. Se omite cuando el fondo es negro (`#000000`). |
 | `edit.volume`, `edit.style` | Porcentaje de volumen principal y nombre del estilo de subtítulos. |
 | `edit.normalize_audio` | Booleano opcional desde la versión `31`; si es verdadero, la mezcla se mide en una primera pasada y se normaliza a −16 LUFS en la segunda, respetando un pico de −1,5 dBTP. Se omite cuando es falso. |

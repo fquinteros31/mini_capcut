@@ -2545,7 +2545,8 @@ class MainWindow(QMainWindow):
         if self.jobs.cancel is not None or not self.inspector.clips:
             return False
         edit = self.snapshot_edit()
-        updated = replace(edit, aspect=profile.aspect, edge=profile.edge, fps=profile.fps)
+        updated = replace(edit, aspect=profile.aspect, edge=profile.edge, fps=profile.fps,
+                          custom_width=profile.custom_width, custom_height=profile.custom_height)
         try:
             updated.validate()
         except MediaError as error:

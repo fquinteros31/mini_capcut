@@ -13,7 +13,8 @@ from tempfile import TemporaryDirectory
 from .audio_analysis import (MAX_NOISE_REDUCTION, filter_available, measure_loudness, noise_filter)
 from .audio_tracks import AudioClip, AudioDucking, audio_items
 from .composition import RETIMED_PREROLL_SECONDS, graph_option, primary_tracks
-from .edit_settings import ASPECTS, DEFAULT_CANVAS_BACKGROUND, EXPORT_EDGES, EXPORT_FRAME_RATES, PREVIEW_EDGE, H264Encoder
+from .edit_settings import (ASPECTS, DEFAULT_CANVAS_BACKGROUND, EXPORT_EDGES, EXPORT_FRAME_RATES, MAX_VIDEO_DIMENSION,
+                            PREVIEW_EDGE, ExportOptions, H264Encoder, valid_custom_size)
 from .media import (Cancelled, Media, MediaError, capture, error_message, log_tail, popen, progress_updates,
                     protect_sources, publish_output, validate_mp4_name, windows_command_units)
 from .overlay_geometry import (MAX_TIMELINE_TIME, OverlayAnimation, OverlayLoop, cycle_frame_offset, cycle_frames,
@@ -43,11 +44,24 @@ class _RenderFailed(MediaError):
     pass
 
 
-def _video_options(encoder, preview=False):
+def _video_options(encoder, preview=False, options=None):
+    if preview or options is None or options.mode == "default":
+        if encoder == H264Encoder.QUICK_SYNC:
+            return ["-c:v", H264Encoder.QUICK_SYNC.value, "-global_quality", "23", "-pix_fmt", "nv12"]
+        return ["-c:v", H264Encoder.CPU.value, "-preset", "ultrafast" if preview else "veryfast",
+                "-crf", "26" if preview else "20", "-pix_fmt", "yuv420p"]
+    preset = ["-preset", "ultrafast" if preview else "veryfast"]
+    if options.mode == "quality":
+        if encoder == H264Encoder.QUICK_SYNC:
+            return ["-c:v", H264Encoder.QUICK_SYNC.value, "-global_quality", str(options.qsv_quality), "-pix_fmt", "nv12"]
+        return ["-c:v", H264Encoder.CPU.value, *preset, "-crf", str(options.crf), "-pix_fmt", "yuv420p"]
+    rate = f"{options.bitrate_kbps}k"
+    buffer_size = f"{options.bitrate_kbps * 2}k"
     if encoder == H264Encoder.QUICK_SYNC:
-        return ["-c:v", H264Encoder.QUICK_SYNC.value, "-global_quality", "23", "-pix_fmt", "nv12"]
-    return ["-c:v", H264Encoder.CPU.value, "-preset", "ultrafast" if preview else "veryfast",
-            "-crf", "26" if preview else "20", "-pix_fmt", "yuv420p"]
+        return ["-c:v", H264Encoder.QUICK_SYNC.value, "-b:v", rate, "-maxrate", rate, "-bufsize", buffer_size,
+                "-pix_fmt", "nv12"]
+    return ["-c:v", H264Encoder.CPU.value, *preset, "-b:v", rate, "-maxrate", rate, "-bufsize", buffer_size,
+            "-pix_fmt", "yuv420p"]
 
 
 def quick_sync_available(tools, dimensions, fps, cancel):
@@ -125,6 +139,8 @@ class Edit:
     normalize_audio: bool = False
     noise_reduction: int = 0
     ducking: AudioDucking | None = None
+    custom_width: int = 0
+    custom_height: int = 0
 
     @cached_property
     def clips(self):
@@ -170,6 +186,8 @@ class Edit:
         return (last.start + last.frames) / self.fps
 
     def dimensions(self):
+        if self.custom_width or self.custom_height:
+            return self.custom_width, self.custom_height
         size = self.clips[0].oriented_size
         w, h = ASPECTS[self.aspect] or size
         edge = self.edge or min(size)
@@ -211,6 +229,9 @@ class Edit:
         edges = (0, *EXPORT_EDGES) if project else (0, PREVIEW_EDGE, *EXPORT_EDGES)
         if type(self.edge) is not int or self.edge not in edges:
             raise MediaError("La resolución del lienzo no es válida.")
+        if self.custom_width or self.custom_height:
+            if not valid_custom_size(self.custom_width, self.custom_height):
+                raise MediaError("El tamaño personalizado debe ser un par de dimensiones pares entre 2 y 8192 píxeles.")
         for index, clip in enumerate(self.clips, 1):
             if not isinstance(clip.transform, ClipTransform):
                 raise MediaError(f"Clip {index}. Revisa los ajustes de orientación.")
@@ -221,7 +242,7 @@ class Edit:
             if check_media and (not clip.media.has_video or not clip.media.still and clip.end > clip.media.duration):
                 raise InvalidSource(clip.media.path, f"Clip {index} del video principal. "
                                     "El medio debe contener imagen y cubrir el intervalo utilizado.")
-        if check_media and max(self.dimensions()) > 8192:
+        if check_media and max(self.dimensions()) > MAX_VIDEO_DIMENSION:
             raise MediaError("La resolución del lienzo no es válida.")
         for index, layer in enumerate(self.overlays, 1):
             if (not all(map(_time_in_range, (layer.start, layer.duration, layer.source_start))) or not layer.duration
@@ -725,7 +746,7 @@ def _preview_spans(edit, first, last):
 
 
 def command(tools, edit, target, preview, encoder=H264Encoder.CPU, *, fragment=None, cycles=None,
-            gain_db=0.0, cancel=None, sidechain=None):
+            gain_db=0.0, cancel=None, sidechain=None, export_options=None):
     width, height = edit.dimensions()
     first, last = fragment or (0, edit.duration)
     length = last - first
@@ -779,7 +800,8 @@ def command(tools, edit, target, preview, encoder=H264Encoder.CPU, *, fragment=N
     args.extend([*graph_option(target.with_suffix(".ffgraph"), filters), "-map", f"[{video}]"])
     if stream:
         args.extend(["-map", f"[{stream}]", "-c:a", "aac", "-b:a", "160k"])
-    args.extend(["-t", f"{length:.6f}", "-map_metadata", "-1", *_video_options(encoder, preview),
+    args.extend(["-t", f"{length:.6f}", "-map_metadata", "-1",
+                 *_video_options(encoder, preview, export_options if not preview else None),
                  "-movflags", "+faststart", "-progress", "pipe:1", target])
     return args
 
@@ -916,7 +938,7 @@ def render_frame(tools, edit, position, cancel, *, separate_text=False, editable
 
 
 def _render_mp4(tools, edit, output, cancel, progress, preview, encoder, fragment=None, *, cycles=None,
-                normalize_gain=0.0, sidechain=None):
+                normalize_gain=0.0, sidechain=None, export_options=None):
     if cancel.is_set():
         raise Cancelled("Exportación cancelada.")
     work = output.parent
@@ -927,6 +949,8 @@ def _render_mp4(tools, edit, output, cancel, progress, preview, encoder, fragmen
         options["gain_db"] = normalize_gain
     if sidechain is not None:
         options["sidechain"] = sidechain
+    if export_options is not None and export_options.mode != "default":
+        options["export_options"] = export_options
     cmd = command(tools, edit, output, preview, encoder, **options)
     inputs = cmd.count("-i")
     units = windows_command_units(cmd)
@@ -981,8 +1005,10 @@ def _render_mp4(tools, edit, output, cancel, progress, preview, encoder, fragmen
 
 
 def export_mp4(tools, edit, destination, cancel, progress, *, preview=False, overwrite=False,
-               encoder=H264Encoder.CPU, on_encoder=None, fragment=None):
+               encoder=H264Encoder.CPU, on_encoder=None, fragment=None, export_options=None):
     edit.validate()
+    if export_options is not None and not isinstance(export_options, ExportOptions):
+        raise MediaError("Los ajustes de calidad de exportación no son válidos.")
     if fragment is not None:
         if not preview:
             raise MediaError("Los tramos solo se usan en la vista previa.")
@@ -1022,7 +1048,7 @@ def export_mp4(tools, edit, destination, cancel, progress, *, preview=False, ove
         options = {"cycles": cycles} if cycles else {}
         try:
             _render_mp4(tools, edit, output, cancel, progress, preview, encoder, fragment,
-                        normalize_gain=normalize_gain, sidechain=sidechain, **options)
+                        normalize_gain=normalize_gain, sidechain=sidechain, export_options=export_options, **options)
         except _RenderFailed:
             if cancel.is_set():
                 raise Cancelled("Exportación cancelada.") from None
@@ -1033,7 +1059,7 @@ def export_mp4(tools, edit, destination, cancel, progress, *, preview=False, ove
             if on_encoder is not None:
                 on_encoder(H264Encoder.CPU)
             _render_mp4(tools, edit, output, cancel, progress, preview, H264Encoder.CPU, fragment,
-                        normalize_gain=normalize_gain, sidechain=sidechain, **options)
+                        normalize_gain=normalize_gain, sidechain=sidechain, export_options=export_options, **options)
         if cancel.is_set():
             raise Cancelled("Exportación cancelada.")
         publish_output(output, target, overwrite)

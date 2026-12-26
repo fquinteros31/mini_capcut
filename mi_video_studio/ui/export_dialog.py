@@ -1,15 +1,28 @@
+import shutil
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
-                               QLabel, QLineEdit, QListWidget, QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
+                               QLabel, QLineEdit, QListWidget, QMessageBox, QPushButton, QScrollArea, QSpinBox,
+                               QVBoxLayout, QWidget)
 
-from ..edit_settings import EXPORT_ENCODERS, H264Encoder
+from ..edit_settings import (EXPORT_AUDIO_KBPS, EXPORT_ENCODERS, RATE_CONTROLS, ExportOptions, H264Encoder,
+                             estimate_export_bytes)
 from ..export_review import active_audio, review_export
 from ..media import MediaError, validate_mp4_name
 from ..subtitles import format_time
 from .dialogs import apply_buttons
 from .jobs import Jobs
+
+
+def size_text(value):
+    if value >= 1024 * 1024 * 1024:
+        return f"{value / (1024 * 1024 * 1024):.2f} GiB"
+    if value >= 1024 * 1024:
+        return f"{value / (1024 * 1024):.1f} MiB"
+    if value >= 1024:
+        return f"{value / 1024:.1f} KiB"
+    return f"{value} B"
 
 
 class ExportSummaryDialog(QDialog):
@@ -24,6 +37,9 @@ class ExportSummaryDialog(QDialog):
         self.issues = ()
         self.ready = False
         self.closing = None
+        self.encoder = encoder
+        self.export_options = ExportOptions()
+        self.space_ok = False
         self.jobs = Jobs(self)
         self.jobs.finished.connect(self._reviewed)
         layout = QVBoxLayout(self)
@@ -44,11 +60,46 @@ class ExportSummaryDialog(QDialog):
         if encoder == H264Encoder.QUICK_SYNC:
             encoding += " · CPU como respaldo"
         form.addRow("Codificador", QLabel(encoding))
+        source_width, source_height = edit.clips[0].oriented_size
+        if (width, height) == (source_width, source_height):
+            scale_text = f"Sin reescalado ({source_width} × {source_height})."
+        else:
+            scale_text = f"Se reescalará de {source_width} × {source_height} a {width} × {height}."
+            if width > source_width or height > source_height:
+                scale_text += " Ampliar no añade detalle a un medio pequeño."
+        self.rescale = QLabel(scale_text)
+        self.rescale.setWordWrap(True)
+        form.addRow("Reescalado", self.rescale)
         caption_count = sum(cue.start < length for cue in edit.cues)
         captions = f"{caption_count} en el MP4" if caption_count else "Ninguno"
         form.addRow("Subtítulos", QLabel(captions))
+        self.rate_control = QComboBox()
+        for key, label in RATE_CONTROLS.items():
+            self.rate_control.addItem(label, key)
+        form.addRow("Calidad de salida", self.rate_control)
+        self.quality_label = QLabel("Calidad (CRF CPU)")
+        self.quality_value = QSpinBox()
+        if encoder == H264Encoder.QUICK_SYNC:
+            self.quality_label.setText("Calidad (global_quality Quick Sync)")
+            self.quality_value.setRange(1, 51)
+            self.quality_value.setValue(23)
+        else:
+            self.quality_value.setRange(0, 51)
+            self.quality_value.setValue(20)
+        self.quality_value.setToolTip("Las escalas de calidad de CPU y Quick Sync no son equivalentes.")
+        form.addRow(self.quality_label, self.quality_value)
+        self.bitrate = QSpinBox()
+        self.bitrate.setRange(100, 200000)
+        self.bitrate.setValue(4000)
+        self.bitrate.setSuffix(" kbps")
+        form.addRow("Bitrate objetivo", self.bitrate)
+        self.size_label = QLabel()
+        self.size_label.setWordWrap(True)
+        self.size_label.setTextFormat(Qt.TextFormat.PlainText)
+        form.addRow("Espacio y tamaño", self.size_label)
 
         audio = list(active_audio(edit))
+        self._audio_active = bool(audio)
         if audio:
             tracks = QListWidget()
             tracks.setAccessibleName("Audio activo")
@@ -107,9 +158,64 @@ class ExportSummaryDialog(QDialog):
         self.confirm.setText("Exportar MP4")
         self.confirm.setEnabled(False)
         layout.addWidget(buttons)
+        self.rate_control.currentIndexChanged.connect(self._options_changed)
+        self.quality_value.valueChanged.connect(self._options_changed)
+        self.bitrate.valueChanged.connect(self._options_changed)
+        self._options_changed()
         choose.setDefault(True)
         choose.setFocus()
         self._review()
+
+    def _options_changed(self, *_):
+        mode = self.rate_control.currentData()
+        if mode == "quality":
+            if self.encoder == H264Encoder.QUICK_SYNC:
+                self.export_options = ExportOptions("quality", qsv_quality=self.quality_value.value())
+            else:
+                self.export_options = ExportOptions("quality", crf=self.quality_value.value())
+        elif mode == "bitrate":
+            self.export_options = ExportOptions("bitrate", bitrate_kbps=self.bitrate.value())
+        else:
+            self.export_options = ExportOptions()
+        self.quality_value.setEnabled(mode == "quality")
+        self.quality_label.setEnabled(mode == "quality")
+        self.bitrate.setEnabled(mode == "bitrate")
+        self._refresh_space()
+
+    def _update_confirm(self):
+        self.confirm.setEnabled(self.ready and self.target is not None and self.space_ok)
+
+    def _refresh_space(self):
+        target = self.target
+        if target is None:
+            self.size_label.setText("Elige el archivo de destino para comprobar el espacio libre.")
+            self.space_ok = False
+            self._update_confirm()
+            return
+        try:
+            free = shutil.disk_usage(target.parent).free
+        except OSError as error:
+            self.size_label.setText(f"No se pudo comprobar el espacio libre: {error}")
+            self.space_ok = False
+            self._update_confirm()
+            return
+        lines = []
+        if self.export_options.mode == "bitrate":
+            audio_kbps = EXPORT_AUDIO_KBPS if self._audio_active else 0
+            estimate = estimate_export_bytes(self.edit.duration, self.export_options.bitrate_kbps, audio_kbps)
+            lines.append(f"Estimación para bitrate fijo: {size_text(estimate)}.")
+            required = estimate
+        else:
+            lines.append("Calidad variable: el tamaño depende del contenido; no hay estimación exacta.")
+            required = 1024 * 1024
+        lines.append(f"Espacio libre: {size_text(free)}.")
+        if target.exists():
+            lines.append(f"El archivo anterior ({size_text(target.stat().st_size)}) se conserva hasta publicar.")
+        self.space_ok = free >= required
+        if not self.space_ok:
+            lines.append("No hay espacio libre suficiente para el temporal de exportación.")
+        self.size_label.setText("\n".join(lines))
+        self._update_confirm()
 
     def _review(self):
         self.ready = False
@@ -149,7 +255,7 @@ class ExportSummaryDialog(QDialog):
             self.findings.show()
             self.locate.setVisible(any(i.selection for i in issues))
             self.findings.setCurrentRow(0)
-        self.confirm.setEnabled(self.ready and self.target is not None)
+        self._update_confirm()
 
     def _selection(self, row):
         self.locate.setEnabled(0 <= row < len(self.issues) and bool(self.issues[row].selection))
@@ -160,7 +266,7 @@ class ExportSummaryDialog(QDialog):
             self.reject()
 
     def done(self, result):
-        if result and (not self.ready or self.target is None):
+        if result and (not self.ready or self.target is None or not self.space_ok):
             return
         if self.jobs.cancel is not None:
             self.closing = result
@@ -186,6 +292,6 @@ class ExportSummaryDialog(QDialog):
         self.filename.setText(target.name)
         self.folder.setText(str(target.parent))
         self.folder.setToolTip(str(target.parent))
-        self.confirm.setEnabled(self.ready)
+        self._refresh_space()
         self.confirm.setDefault(True)
         self.confirm.setFocus()

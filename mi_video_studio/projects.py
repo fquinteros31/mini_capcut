@@ -20,7 +20,7 @@ from .subtitles import (CAPTION_BOUNCE_DEFAULTS, CAPTION_FADE_DEFAULTS, CAPTION_
 from .titles import DEFAULT_TITLE_DESIGN, Title
 
 FORMAT = "mi-video-studio"
-VERSION = 33
+VERSION = 34
 SUFFIX = ".mvs"
 MAX_MARKER_LABEL = 60
 FADE_PHASE_FIELDS = ("fade_in_phase", "fade_out_phase")
@@ -89,7 +89,9 @@ def save_project(path, project, *, overwrite=False, copied_paths=None, recovery_
         edit.validate(project=True)
     custom_style = edit.style.to_record() if edit and isinstance(edit.style, CaptionStyle) else None
     version = 1
-    if edit and edit.ducking is not None:
+    if edit and (edit.custom_width or edit.custom_height):
+        version = 34
+    elif edit and edit.ducking is not None:
         version = 33
     elif edit and edit.noise_reduction:
         version = 32
@@ -177,6 +179,9 @@ def save_project(path, project, *, overwrite=False, copied_paths=None, recovery_
             composition["noise_reduction"] = edit.noise_reduction
         if edit.ducking is not None:
             composition["ducking"] = asdict(edit.ducking)
+        if edit.custom_width or edit.custom_height:
+            composition["custom_width"] = edit.custom_width
+            composition["custom_height"] = edit.custom_height
         if custom_style is not None:
             composition["style"] = custom_style
         if edit.caption_height:
@@ -538,6 +543,8 @@ def _decode_edit(data, media, version):
             raise ValueError("La normalización de audio requiere la versión 31 del proyecto.")
         if version < 32 and "noise_reduction" in settings:
             raise ValueError("La reducción de ruido requiere la versión 32 del proyecto.")
+        if version < 34 and ("custom_width" in settings or "custom_height" in settings):
+            raise ValueError("El tamaño personalizado requiere la versión 34 del proyecto.")
         if "ducking" in settings:
             if version < 33:
                 raise ValueError("La atenuación automática de audio requiere la versión 33 del proyecto.")
