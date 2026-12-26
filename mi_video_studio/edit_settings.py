@@ -65,3 +65,22 @@ class H264Encoder(str, Enum):
 
 
 EXPORT_ENCODERS = {H264Encoder.CPU: "CPU", H264Encoder.QUICK_SYNC: "Intel Quick Sync"}
+
+
+@dataclass(frozen=True)
+class ExportProfile:
+    aspect: str
+    edge: int
+    fps: int
+    encoder: str | None = None
+    custom_width: int = 0
+    custom_height: int = 0
+
+    def __post_init__(self):
+        custom = (self.custom_width, self.custom_height)
+        if not (isinstance(self.aspect, str) and self.aspect in ASPECTS
+                and type(self.edge) is int and self.edge in (0, *EXPORT_EDGES)
+                and type(self.fps) is int and self.fps in EXPORT_FRAME_RATES
+                and (self.encoder is None or self.encoder in tuple(H264Encoder))
+                and (custom == (0, 0) or valid_custom_size(*custom))):
+            raise ValueError("El perfil contiene ajustes de exportación inválidos.")

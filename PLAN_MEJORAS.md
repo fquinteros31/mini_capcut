@@ -4,7 +4,7 @@ Revisión del código fuente local del 14 de diciembre de 2026. El código revis
 
 ## Cómo empezar
 
-**A01–A08, B01–B08, C01–C07, D01–D07 y E01–E09 implementadas. Quedan pendientes la evaluación visual en movimiento de D04 y la validación con voz chilena de D05. Siguiente entrega → E10, cola de exportación y versiones del mismo proyecto.**
+**A01–A08, B01–B08, C01–C07, D01–D07 y E01–E10 implementadas. Quedan pendientes la evaluación visual en movimiento de D04 y la validación con voz chilena de D05. Siguiente entrega → F01, aislar pruebas y cerrar todos los recursos.**
 
 **Ajustes solicitados antes de continuar D03.** La biblioteca del proyecto permite quitar un medio en uso con confirmación y Deshacer. Los menús de medios y bloques ofrecen el acceso al recorte de personas y al chroma verde. El menú de la fila de una capa permite quitar esa capa. Una superposición añadida al final se coloca antes para que quede visible. El monitor refresca el montaje al salir del lienzo y al mover el cabezal. La línea de tiempo tiene reproducción y pausa de la edición. El atajo Esc actúa también con la ventana de video en pantalla completa. Estos ajustes amplían C02, C03 y C04 y aprovechan el chroma de D03. D04 conserva las mejoras de calidad del recorte.
 
@@ -429,9 +429,13 @@ Pasaron 38 pruebas dirigidas: tres nuevas de perfiles, plantillas, render en 9:1
 
 El tamaño personalizado par se aplica en `Edit.dimensions`, validación, vista previa escalada, inspector, perfiles guardados, serialización `.mvs` versión 34 y lotes. Pasaron 91 pruebas dirigidas: seis nuevas de opciones, perfiles, estimación, exportación 1080 × 1920 con FFprobe y decodificación, cancelación, respaldo CPU y lotes; tres nuevas de interfaz para opciones exclusivas, espacio, reescalado de foto pequeña e inspector; y regresiones de exportación, revisión, lotes, proyectos, copia de proyectos y perfiles guardados. No se ejecutó la regresión completa ni una exportación real con Quick Sync usando los nuevos modos.
 
-### [ ] E10 · Cola de exportación y versiones del mismo proyecto
+### [x] E10 · Cola de exportación y versiones del mismo proyecto
 
-Extender `batch.py` y `ui/batch_dialog.py` con trabajos secuenciales por combinación de proyecto y perfil. Capturar ajustes al encolar, reservar nombres por destino, ofrecer reintento solo de fallidos y mostrar perfil, progreso, tiempo y error por fila. No modificar el .mvs para cambiar el formato de salida. Reutilizar B06. Probar dos perfiles del mismo proyecto, nombres coincidentes, archivo que aparece después de planificar, cancelación a mitad y reintento. Mantener las salidas completas y comprobar el hash del proyecto original.
+**Implementada y verificada el 26 de diciembre de 2026.** `batch.py` define `BatchRequest` y entradas con perfil capturado al encolar. `plan_batch` admite solicitudes por combinación de proyecto y perfil, conserva el nombre clásico para el formato del proyecto y reserva nombres por destino con sufijos ante coincidencias o archivos existentes. `export_batch` aplica el perfil solo en memoria sobre la edición cargada, elige el codificador del perfil cuando existe, conserva el `.mvs` intacto y ofrece progreso y tiempo por trabajo. `retry_failed` replanifica únicamente los trabajos fallidos con nombres libres.
+
+`ui/batch_dialog.py` permite elegir entre el formato del proyecto, los perfiles predefinidos y los guardados; añade un perfil nuevo a los proyectos seleccionados y captura una instantánea congelada en cada trabajo. La tabla muestra proyecto, perfil, MP4, progreso, tiempo y estado o error por fila, con el detalle completo al seleccionarla. **Reintentar fallidos** vuelve a ejecutar solo los trabajos con error, replanificando su nombre si otro archivo apareció en el destino. Si un archivo aparece después de planificar, el trabajo falla sin sobrescribirlo y las salidas ya completadas se conservan.
+
+Pasaron 60 pruebas dirigidas: tres nuevas de lote para dos perfiles del mismo proyecto, reserva de nombres coincidentes, archivo aparecido tras planificar, cancelación a mitad, reintento exclusivo, progreso y tiempo por fila y hashes intactos de proyectos; una nueva de interfaz para cola por perfil y reintento; y regresiones de opciones de exportación, revisión, lotes, exportación, perfiles guardados y resumen. Se retiraron los temporales de cada ejecución. Quedan pendientes la regresión completa, revisar los controles en una ventana física y probar lotes con medios largos y varios perfiles.
 
 <a id="fase-f"></a>
 ## F. Pruebas, componentes y mantenimiento

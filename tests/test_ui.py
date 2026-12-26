@@ -3544,21 +3544,123 @@ class InterfaceTests(unittest.TestCase):
             damaged = save_project(root / "averiado.mvs", Project((bad_media,), Edit(bad_media, 0, 1)))
             dialog = BatchDialog(None, tools, H264Encoder.CPU)
             dialog.directory = root
-            dialog.projects = dict.fromkeys((valid, damaged), (None, BatchState.PENDING, ""))
+            dialog.enqueue(valid)
+            dialog.enqueue(damaged)
             dialog.sample.setChecked(True)
+            dialog._replan_missing()
             dialog._refresh()
             dialog.show()
             try:
                 dialog.start_batch.click()
                 wait_until(lambda: dialog.jobs.cancel is None)
                 dialog.table.selectRow(0)
-                self.assertEqual(dialog.table.item(0, 2).text(), "Exportado · avisos")
+                self.assertEqual(dialog.table.item(0, 5).text(), "Exportado · avisos")
                 self.assertIn("sin sonido", dialog.detail.toPlainText())
                 dialog.table.selectRow(1)
-                self.assertEqual(dialog.table.item(1, 2).text(), "Error")
+                self.assertTrue(dialog.table.item(1, 5).text().startswith("Error · "))
                 self.assertIn("inspeccionar", dialog.detail.toPlainText())
                 self.assertTrue((root / "valido.mp4").is_file())
                 self.assertEqual(bad_media.path.read_bytes(), b"x")
+            finally:
+                dialog.reject()
+                app.processEvents()
+
+    def test_batch_queue_profiles_capture_progress_time_and_retry_only_failed(self):
+        from PySide6.QtWidgets import QApplication
+        from mi_video_studio.edit_settings import ExportProfile
+        from mi_video_studio.projects import Project, save_project
+        from mi_video_studio.render import Edit, H264Encoder
+        from mi_video_studio.ui.batch_dialog import BatchDialog
+
+        app = QApplication.instance() or QApplication([])
+        tools = Tools.detect()
+        with TemporaryDirectory(prefix="mvs-lote-perfil-") as directory:
+            root = Path(directory).resolve()
+            source = root / "base.mp4"
+            capture([tools.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=blue:s=160x90:r=30:d=1",
+                     "-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-c:v", "libx264", "-c:a", "aac",
+                     "-shortest", source])
+            media = tools.probe(source)
+            reels = ExportProfile("9:16", 0, 25, H264Encoder.CPU.value, 320, 180)
+            youtube = ExportProfile("16:9", 0, 24, H264Encoder.CPU.value, 240, 180)
+            project = save_project(root / "pieza.mvs", Project((media,), Edit(media, 0, 0.5, edge=0)))
+            digest = project.read_bytes()
+            destination = root / "vertical"
+            destination.mkdir()
+            profiles = {"Formato del proyecto": None, "Reels": reels, "YouTube": youtube}
+            dialog = BatchDialog(None, tools, H264Encoder.QUICK_SYNC, profiles)
+            dialog.directory = destination
+            self.assertTrue(dialog.enqueue(project, "Reels", reels))
+            self.assertFalse(dialog.enqueue(project, "Reels", reels))
+            self.assertTrue(dialog.enqueue(project, "YouTube", youtube))
+            dialog._replan_missing()
+            dialog._refresh()
+            dialog.show()
+            try:
+                self.assertEqual(dialog.table.rowCount(), 2)
+                self.assertEqual(dialog.table.item(0, 1).text(), "Reels")
+                self.assertEqual(dialog.table.item(1, 1).text(), "YouTube")
+                self.assertEqual({dialog.table.item(row, 2).text() for row in range(2)},
+                                 {"pieza - Reels.mp4", "pieza - YouTube.mp4"})
+                dialog.profile.setCurrentIndex(dialog.profile.findText("YouTube"))
+                self.assertEqual(dialog.queue[0].request.profile, reels)
+                dialog.start_batch.click()
+                wait_until(lambda: dialog.jobs.cancel is None, timeout=20)
+                for row in range(2):
+                    self.assertEqual(dialog.table.item(row, 5).text(), "Exportado")
+                    self.assertEqual(dialog.table.item(row, 3).text(), "100 %")
+                    self.assertTrue(dialog.table.item(row, 4).text().endswith(" s"))
+                    self.assertNotEqual(dialog.table.item(row, 4).text(), "—")
+                for name, (width, height, fps) in (("pieza - Reels.mp4", (320, 180, 25)),
+                                                   ("pieza - YouTube.mp4", (240, 180, 24))):
+                    output = destination / name
+                    info = tools.probe(output)
+                    self.assertEqual((info.width, info.height), (width, height))
+                    self.assertAlmostEqual(info.fps, fps)
+                    capture([tools.ffmpeg, "-v", "error", "-i", output, "-f", "null", "-"], timeout=20)
+                self.assertEqual(project.read_bytes(), digest)
+            finally:
+                dialog.reject()
+                app.processEvents()
+
+            first = save_project(root / "primero.mvs", Project((media,), Edit(media, 0, 0.5, edge=0)))
+            second = save_project(root / "segundo.mvs", Project((media,), Edit(media, 0, 0.5, edge=0)))
+            first_digest, second_digest = first.read_bytes(), second.read_bytes()
+            retry_destination = root / "reintento"
+            retry_destination.mkdir()
+            dialog = BatchDialog(None, tools, H264Encoder.CPU, {"Formato del proyecto": None})
+            dialog.directory = retry_destination
+            dialog.enqueue(first)
+            dialog.enqueue(second)
+            dialog._replan_missing()
+            dialog._refresh()
+            dialog.show()
+            try:
+                external = retry_destination / "primero.mp4"
+                external.write_bytes(b"archivo aparecido")
+                dialog.start_batch.click()
+                wait_until(lambda: dialog.jobs.cancel is None, timeout=20)
+                dialog.table.selectRow(0)
+                self.assertTrue(dialog.table.item(0, 5).text().startswith("Error · "))
+                self.assertIn("ya existe", dialog.detail.toPlainText())
+                self.assertEqual(dialog.table.item(1, 5).text(), "Exportado")
+                self.assertEqual(dialog.table.item(1, 3).text(), "100 %")
+                self.assertTrue(dialog.retry_failed.isEnabled())
+                self.assertFalse(dialog.start_batch.isEnabled())
+                completed = (retry_destination / "segundo.mp4").read_bytes()
+                dialog.retry_failed.click()
+                wait_until(lambda: dialog.jobs.cancel is None, timeout=20)
+                self.assertEqual(dialog.table.item(0, 5).text(), "Exportado")
+                self.assertEqual(dialog.table.item(1, 5).text(), "Exportado")
+                self.assertEqual(dialog.table.item(0, 2).text(), "primero (2).mp4")
+                self.assertEqual(external.read_bytes(), b"archivo aparecido")
+                self.assertEqual((retry_destination / "segundo.mp4").read_bytes(), completed)
+                info = tools.probe(retry_destination / "primero (2).mp4")
+                self.assertEqual((info.width, info.height), (160, 90))
+                capture([tools.ffmpeg, "-v", "error", "-i", retry_destination / "primero (2).mp4",
+                         "-f", "null", "-"], timeout=20)
+                self.assertEqual(first.read_bytes(), first_digest)
+                self.assertEqual(second.read_bytes(), second_digest)
             finally:
                 dialog.reject()
                 app.processEvents()
@@ -5624,6 +5726,24 @@ class InterfaceTests(unittest.TestCase):
                 export_mp4(tools, edit, target, Event(), lambda _: None)
                 result = tools.probe(target)
                 self.assertEqual((result.width, result.height, result.fps), (*edit.dimensions(), 25))
+                captured = []
+
+                class FakeBatchDialog:
+                    def __init__(self, parent, tools, encoder, profiles):
+                        captured.append(profiles)
+
+                    def exec(self):
+                        return 0
+
+                    def deleteLater(self):
+                        pass
+
+                with patch("mi_video_studio.ui.batch_dialog.BatchDialog", FakeBatchDialog):
+                    second.open_batch_export()
+                self.assertIsNone(captured[0]["Formato del proyecto"])
+                self.assertIn("Sugerencia Reels · 1080 × 1920", captured[0])
+                self.assertEqual(captured[0]["Redes"].fps, 25)
+                self.assertEqual(captured[0]["Antiguo"].encoder, H264Encoder.QUICK_SYNC.value)
                 with patch("mi_video_studio.ui.export_profiles.QInputDialog.getItem", return_value=("Redes", True)):
                     choose(second, "Quitar perfil guardado…")
                 self.assertEqual(tuple(second.export_profiles.saved_profiles()), ("Antiguo",))

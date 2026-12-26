@@ -41,7 +41,7 @@ from .derived_dialogs import FreezeDialog, ReverseDialog
 from .export_audio_dialog import ExportAudioDialog
 from .export_coordinator import ExportCoordinator
 from .export_dialog import ExportSummaryDialog
-from .export_profiles import ExportProfiles
+from .export_profiles import PREDEFINED, ExportProfiles
 from .inspector import Inspector
 from .jobs import Jobs
 from .library_dialog import EXPORT_LIBRARY, IMPORT_LIBRARY, LibraryDialog, LibraryMetadataDialog, LibraryPreferences
@@ -2622,9 +2622,15 @@ class MainWindow(QMainWindow):
         if self.tools is None or self.jobs.cancel is not None:
             return
         from .batch_dialog import BatchDialog
+        from ..batch import DEFAULT_PROFILE_NAME
 
         encoder = H264Encoder(self.inspector.export_encoder.currentData())
-        dialog = BatchDialog(self, self.tools, encoder)
+        saved = self.export_profiles.saved_profiles()
+        saved.pop(DEFAULT_PROFILE_NAME, None)
+        profiles = {DEFAULT_PROFILE_NAME: None}
+        profiles.update(PREDEFINED)
+        profiles.update(saved)
+        dialog = BatchDialog(self, self.tools, encoder, profiles)
         dialog.exec()
         dialog.deleteLater()
 

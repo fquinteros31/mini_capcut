@@ -1,30 +1,11 @@
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from functools import partial
 
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QInputDialog, QMenu, QMessageBox, QPushButton
 
-from ..edit_settings import ASPECTS, EXPORT_EDGES, EXPORT_FRAME_RATES, H264Encoder, valid_custom_size
-
-
-@dataclass(frozen=True)
-class ExportProfile:
-    aspect: str
-    edge: int
-    fps: int
-    encoder: str | None = None
-    custom_width: int = 0
-    custom_height: int = 0
-
-    def __post_init__(self):
-        custom = (self.custom_width, self.custom_height)
-        if not (isinstance(self.aspect, str) and self.aspect in ASPECTS
-                and type(self.edge) is int and self.edge in (0, *EXPORT_EDGES)
-                and type(self.fps) is int and self.fps in EXPORT_FRAME_RATES
-                and (self.encoder is None or self.encoder in tuple(H264Encoder))
-                and (custom == (0, 0) or valid_custom_size(*custom))):
-            raise ValueError("El perfil contiene ajustes de exportación inválidos.")
+from ..edit_settings import ExportProfile
 
 
 PREDEFINED = {

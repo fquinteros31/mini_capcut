@@ -1,3 +1,4 @@
+import hashlib
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -5,7 +6,8 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from unittest.mock import patch
 
-from mi_video_studio.batch import BatchState, export_batch, plan_batch
+from mi_video_studio.batch import (BatchRequest, BatchState, export_batch, plan_batch, retry_failed)
+from mi_video_studio.edit_settings import ExportProfile
 from mi_video_studio.media import Tools, capture
 from mi_video_studio.projects import Project, save_project
 from mi_video_studio.render import Edit, H264Encoder
@@ -27,11 +29,11 @@ class BatchExportTests(unittest.TestCase):
                  "-c:v", "libx264", "-c:a", "aac", self.source])
         self.media = self.tools.probe(self.source)
 
-    def _save(self, name, *, source=None, **settings):
+    def _save(self, name, *, source=None, duration=1.2, **settings):
         path = self.root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         media = self.media if source is None else source
-        return save_project(path, Project((media,), Edit(media, 0, 1.2, edge=0, **settings)))
+        return save_project(path, Project((media,), Edit(media, 0, duration, edge=0, **settings)))
 
     def test_exports_in_order_with_saved_settings_and_isolates_missing_media(self):
         first = self._save("oferta.mvs")
@@ -113,3 +115,107 @@ class BatchExportTests(unittest.TestCase):
         states = export_batch(self.tools, entries[1:], H264Encoder.CPU, Event(), lambda _: None, lambda *_: None)
         self.assertEqual(states, (BatchState.EXPORTED, BatchState.EXPORTED))
         self.assertEqual(self.source.read_bytes(), restored)
+
+    def test_two_profiles_same_project_reserve_names_and_report_progress_time(self):
+        reels = ExportProfile("9:16", 480, 25, H264Encoder.CPU.value, 360, 640)
+        youtube = ExportProfile("16:9", 480, 24, H264Encoder.CPU.value)
+        first = self._save("uno/oferta.mvs", duration=0.5)
+        second = self._save("dos/oferta.mvs", duration=0.5)
+        collision = self.destination / "oferta - Redes.mp4"
+        collision.write_bytes(b"archivo ajeno")
+        originals = {path: hashlib.sha256(path.read_bytes()).digest() for path in (first, second)}
+        requests = (
+            BatchRequest(first, "Redes", reels),
+            BatchRequest(first, "Redes", reels),
+            BatchRequest(first, "YouTube", youtube),
+            BatchRequest(second, "Redes", reels),
+        )
+        entries = plan_batch(requests, self.destination)
+        self.assertEqual([entry.output.name for entry in entries],
+                         ["oferta - Redes (2).mp4", "oferta - YouTube.mp4", "oferta - Redes (3).mp4"])
+        self.assertIs(entries[0].profile, reels)
+        updates = {index: [] for index in range(3)}
+        with patch("mi_video_studio.render.quick_sync_available",
+                   side_effect=AssertionError("El perfil debía usar CPU")):
+            states = export_batch(
+                self.tools, entries, H264Encoder.QUICK_SYNC, Event(), lambda _: None, lambda *_: None,
+                job_progress=lambda index, percent, elapsed: updates[index].append((percent, elapsed)))
+        self.assertEqual(states, (BatchState.EXPORTED,) * 3)
+        expected = ((360, 640, 25), (854, 480, 24), (360, 640, 25))
+        for entry, (width, height, fps) in zip(entries, expected):
+            media = self.tools.probe(entry.output)
+            self.assertEqual((media.width, media.height), (width, height))
+            self.assertAlmostEqual(media.fps, fps)
+            self.assertAlmostEqual(media.duration, 0.5, delta=0.08)
+            capture([self.tools.ffmpeg, "-v", "error", "-i", entry.output, "-f", "null", "-"], timeout=20)
+        self.assertEqual(collision.read_bytes(), b"archivo ajeno")
+        for index, values in updates.items():
+            self.assertGreaterEqual(len(values), 2)
+            self.assertEqual(values[-1][0], 100)
+            self.assertGreaterEqual(values[-1][1], 0.0)
+            self.assertEqual([percent for percent, _ in values], sorted(percent for percent, _ in values))
+        for path, digest in originals.items():
+            self.assertEqual(hashlib.sha256(path.read_bytes()).digest(), digest)
+
+    def test_file_appearing_after_plan_is_preserved_and_retry_reserves_another_name(self):
+        project = self._save("aparece.mvs", duration=0.5)
+        profile = ExportProfile("Original", 0, 24, H264Encoder.CPU.value, 320, 180)
+        entries = plan_batch([BatchRequest(project, "Reels", profile)], self.destination)
+        self.assertEqual(entries[0].output.name, "aparece - Reels.mp4")
+        digest = hashlib.sha256(project.read_bytes()).digest()
+        entries[0].output.write_bytes(b"externo")
+        reports = []
+        states = export_batch(self.tools, entries, H264Encoder.CPU, Event(), lambda _: None,
+                              lambda row, state, detail: reports.append((row, state, detail)))
+        self.assertEqual(states, (BatchState.FAILED,))
+        self.assertIn("ya existe", reports[-1][2])
+        self.assertEqual(entries[0].output.read_bytes(), b"externo")
+        retry = retry_failed(entries, states, self.destination)
+        self.assertEqual(len(retry), 1)
+        self.assertEqual(retry[0].output.name, "aparece - Reels (2).mp4")
+        self.assertEqual(retry[0].profile, profile)
+        states = export_batch(self.tools, retry, H264Encoder.CPU, Event(), lambda _: None, lambda *_: None)
+        self.assertEqual(states, (BatchState.EXPORTED,))
+        self.assertEqual(entries[0].output.read_bytes(), b"externo")
+        media = self.tools.probe(retry[0].output)
+        self.assertEqual((media.width, media.height), (320, 180))
+        self.assertAlmostEqual(media.fps, 24)
+        capture([self.tools.ffmpeg, "-v", "error", "-i", retry[0].output, "-f", "null", "-"], timeout=20)
+        self.assertEqual(hashlib.sha256(project.read_bytes()).digest(), digest)
+
+    def test_cancel_halfway_keeps_completed_output_and_retry_runs_only_failed(self):
+        good = self._save("correcto.mvs", duration=0.5)
+        missing_media = replace(self.media, path=self.root / "faltante.mp4")
+        failed = self._save("falta.mvs", source=missing_media, duration=0.5)
+        last = self._save("ultimo.mvs", duration=0.5)
+        profile = ExportProfile("Original", 0, 30, H264Encoder.CPU.value, 320, 180)
+        originals = {path: hashlib.sha256(path.read_bytes()).digest() for path in (good, failed, last)}
+        entries = plan_batch((BatchRequest(good, "Lote", profile), BatchRequest(failed, "Lote", profile),
+                              BatchRequest(last, "Lote", profile)), self.destination)
+        cancel = Event()
+
+        def report(row, state, detail):
+            if row == 2 and state == BatchState.EXPORTING:
+                cancel.set()
+
+        states = export_batch(self.tools, entries, H264Encoder.CPU, cancel, lambda _: None, report)
+        self.assertEqual(states, (BatchState.EXPORTED, BatchState.FAILED, BatchState.CANCELLED))
+        self.assertTrue(entries[0].output.is_file())
+        self.assertFalse(entries[2].output.exists())
+        self.assertEqual(list(self.destination.iterdir()), [entries[0].output])
+        completed = entries[0].output.read_bytes()
+        capture([self.tools.ffmpeg, "-v", "error", "-i", entries[0].output, "-f", "null", "-"], timeout=20)
+        missing_media.path.write_bytes(self.source.read_bytes())
+        retry = retry_failed(entries, states, self.destination)
+        self.assertEqual(len(retry), 1)
+        self.assertEqual(retry[0].project, failed)
+        self.assertEqual(retry[0].profile, profile)
+        states = export_batch(self.tools, retry, H264Encoder.CPU, Event(), lambda _: None, lambda *_: None)
+        self.assertEqual(states, (BatchState.EXPORTED,))
+        self.assertEqual(entries[0].output.read_bytes(), completed)
+        self.assertFalse(entries[2].output.exists())
+        media = self.tools.probe(retry[0].output)
+        self.assertEqual((media.width, media.height), (320, 180))
+        capture([self.tools.ffmpeg, "-v", "error", "-i", retry[0].output, "-f", "null", "-"], timeout=20)
+        for path, digest in originals.items():
+            self.assertEqual(hashlib.sha256(path.read_bytes()).digest(), digest)
