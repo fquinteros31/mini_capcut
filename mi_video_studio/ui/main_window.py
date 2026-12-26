@@ -54,6 +54,7 @@ from .png_sequence_dialog import PngSequenceDialog
 from .project_menu import ProjectMenu
 from .quick_preview import QuickPreview
 from .remove_interval import RemoveIntervalDialog
+from .silence_dialog import RemoveSilencesDialog
 from .timeline import Timeline
 from .timeline_markers import TimelineMarkers
 from .timeline_thumbnails import TimelineThumbnails
@@ -272,6 +273,7 @@ class MainWindow(QMainWindow):
         trim_menu.addAction("Recortar después del cabezal en todas las pistas", partial(self.trim_at_head, False, True))
         trim_menu.addSeparator()
         trim_menu.addAction("Quitar tramo y cerrar el hueco…", self.remove_timeline_interval)
+        trim_menu.addAction("Quitar silencios…", self.remove_silences)
         self.trim_button.setMenu(trim_menu)
         self.range = QLabel()
         self.range.setObjectName("muted")
@@ -1474,6 +1476,21 @@ class MainWindow(QMainWindow):
                 break
         self._filter_media()
 
+    def remove_silences(self):
+        if self.jobs.cancel is not None or self.tools is None or not self.inspector.clips:
+            return
+        project = self.project_snapshot()
+        self.preview.player.pause()
+        dialog = RemoveSilencesDialog(self, self.tools, project.edit)
+        if dialog.exec() and dialog.result_edit is not None:
+            updated = dialog.result_edit
+            position = self.timeline.time
+            self.project_menu.record_history()
+            self.restore_project(replace(project, edit=updated), keep_timeline_view=True)
+            self.seek_timeline(min(position, updated.duration))
+            self.statusBar().showMessage("Silencios quitados de todas las pistas. Ctrl+Z deshace el cambio.", 4500)
+        dialog.deleteLater()
+
     def trim_edge(self, track, index, from_left, position):
         if self.jobs.cancel is not None or not self.inspector.clips:
             return
@@ -1719,6 +1736,7 @@ class MainWindow(QMainWindow):
             inspector = self.inspector
             inspector.normalize_audio = updated.normalize_audio
             inspector.noise_reduction = updated.noise_reduction
+            inspector.ducking = updated.ducking
             inspector.set_clips(updated.clips, inspector.clip_index)
             inspector.set_layers(updated.overlays, inspector.layer_index)
             inspector.set_audio_tracks(updated.audio_tracks, inspector.audio_index, inspector.audio_part_index)

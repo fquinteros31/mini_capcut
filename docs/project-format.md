@@ -1,6 +1,6 @@
 # Formato de proyecto `.mvs`
 
-El documento usa JSON UTF-8 con `format` igual a `mi-video-studio`. El editor abre las versiones 1 a 32 y guarda en la mínima que representa el proyecto.
+El documento usa JSON UTF-8 con `format` igual a `mi-video-studio`. El editor abre las versiones 1 a 33 y guarda en la mínima que representa el proyecto.
 
 | Versión | Datos incorporados |
 | --- | --- |
@@ -36,6 +36,7 @@ El documento usa JSON UTF-8 con `format` igual a `mi-video-studio`. El editor ab
 | 30 | Animación de capas entre dos puntos de posición, tamaño y opacidad. |
 | 31 | Normalización opcional de la mezcla de audio. |
 | 32 | Reducción de ruido del audio del montaje. |
+| 33 | Atenuación automática de una pista o del video principal con una fuente de voz. |
 
 | Campo | Contenido |
 | --- | --- |
@@ -57,6 +58,7 @@ El documento usa JSON UTF-8 con `format` igual a `mi-video-studio`. El editor ab
 | `edit.volume`, `edit.style` | Porcentaje de volumen principal y nombre del estilo de subtítulos. |
 | `edit.normalize_audio` | Booleano opcional desde la versión `31`; si es verdadero, la mezcla se mide en una primera pasada y se normaliza a −16 LUFS en la segunda, respetando un pico de −1,5 dBTP. Se omite cuando es falso. |
 | `edit.noise_reduction` | Entero opcional desde la versión `32`, de `0` a `100`, que aplica reducción de ruido (`afftdn`) a las fuentes antes de su volumen y sus fundidos. Se omite cuando vale `0`. Si el FFmpeg elegido no incluye el filtro, el audio se conserva sin cambios. |
+| `edit.ducking` | Objeto opcional desde la versión `33` con `voice` y `target` (`null` para el video principal o índice de pista de audio), `intensity` de `1` a `100`, `attack_ms` de `1` a `2000` y `release_ms` de `1` a `9000`. Aplica `sidechaincompress` al destino usando la voz como señal de control separada, sin incluirla en la mezcla. La pista de destino no puede estar bloqueada. Se omite cuando no hay atenuación. |
 | `edit.style` personalizado | Objeto `CaptionStyle` con `name`, `base`, `font`, `size`, `color`, `outline`, `shadow`, `highlight` y `border`. Disponible desde la versión `11`. |
 | Disposición de `edit.style` | Campos opcionales desde la versión `16`. `background_color` es RGB hexadecimal y por defecto vale `#000000`. `background_opacity` y `text_opacity` van de `0` a `100` y por defecto valen `0` y `100`. `alignment` admite `left`, `center` (predeterminado) y `right`. `horizontal_position` mide el anclaje en porcentaje desde la izquierda. `0` conserva el anclaje automático de la alineación. `character_spacing` va de `−10` a `30` por ciento del tamaño de letra y vale `0` por defecto. Se omiten los valores predeterminados. |
 | Segmentación de `edit.style` | Opcional desde la versión `17`. `words_per_line` va de `0` a `20`, `max_lines` de `0` a `6` y `words_per_group` de `0` a `60`. `0` conserva el comportamiento automático. `letter_case` admite `original` (predeterminado), `upper` y `lower`. Solo afectan al texto que se dibuja. Se omiten los valores predeterminados. |

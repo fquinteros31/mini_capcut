@@ -4,7 +4,7 @@ Revisión del código fuente local del 14 de diciembre de 2026. El código revis
 
 ## Cómo empezar
 
-**A01–A08, B01–B08, C01–C07, D01–D07 y E01–E06 implementadas. Quedan pendientes la evaluación visual en movimiento de D04 y la validación con voz chilena de D05. Siguiente entrega → E07, atenuar música con voz y recortar silencios.**
+**A01–A08, B01–B08, C01–C07, D01–D07 y E01–E07 implementadas. Quedan pendientes la evaluación visual en movimiento de D04 y la validación con voz chilena de D05. Siguiente entrega → E08, perfiles de marca y plantillas completas.**
 
 **Ajustes solicitados antes de continuar D03.** La biblioteca del proyecto permite quitar un medio en uso con confirmación y Deshacer. Los menús de medios y bloques ofrecen el acceso al recorte de personas y al chroma verde. El menú de la fila de una capa permite quitar esa capa. Una superposición añadida al final se coloca antes para que quede visible. El monitor refresca el montaje al salir del lienzo y al mover el cabezal. La línea de tiempo tiene reproducción y pausa de la edición. El atajo Esc actúa también con la ventana de video en pantalla completa. Estos ajustes amplían C02, C03 y C04 y aprovechan el chroma de D03. D04 conserva las mejoras de calidad del recorte.
 
@@ -405,11 +405,13 @@ La reducción de ruido se aplica a las fuentes antes del volumen y los fundidos,
 
 Pasaron 85 pruebas dirigidas: cuatro nuevas de análisis, normalización y reducción de ruido; una nueva de interfaz del mezclador; y regresiones de audio, exportación, proyectos, derivados, efectos y mezclador. Se midieron nivel, pico y duración en WAV y MP4 normalizados y con ruido reducido, el silencio sin valores infinitos y la conservación del audio cuando falta un filtro. Queda pendiente la regresión completa, escuchar las muestras con altavoces o audífonos reales y revisar los controles en una ventana física.
 
-### [ ] E07 · Atenuar música con voz y recortar silencios
+### [x] E07 · Atenuar música con voz y recortar silencios
 
-Permitir elegir explícitamente fuente de voz y destino musical o video principal. Proponer intensidad, ataque y recuperación, con comparación en el mezclador. Implementar reducción mediante una señal de control separada, sin duplicarla en la mezcla. No modificar pistas bloqueadas. Mantener el mismo resultado en escucha y exportación. Verificar música antes, durante y después de una voz o meme con pausas.
+**Implementada y verificada el 26 de diciembre de 2026.** `AudioDucking` define una fuente de voz y un destino (video principal o pista de audio) con intensidad, ataque y recuperación. El mezclador permite activarlos, ofrece comparación sin atenuación y no modifica pistas bloqueadas (la pista de destino bloqueada se rechaza). La señal de control se prepara aparte y se aplica con `sidechaincompress` al destino antes de la mezcla, sin sumar la voz dos veces; el resultado se comparte entre escucha, WAV y MP4. Los proyectos con atenuación usan la versión 33.
 
-En otra entrega detectar silencios con umbral y duración configurables. Mostrar intervalos, márgenes y duración resultante, permitir excluir propuestas y aplicar desde el final del montaje con `trim.remove_interval` sobre un candidato completo. Rechazar conflictos de transición y bloqueo antes de aplicar. Deshacer todo de una vez. Probar que no desaparezcan sílabas cortas, que los subtítulos sigan sincronizados y que los marcadores conserven su tiempo.
+**Quitar silencios…** analiza la mezcla activa con umbral y duración mínima configurables, muestra las propuestas con márgenes de seguridad y duración resultante, permite excluirlas y aplica las seleccionadas desde el final del montaje mediante `trim.remove_interval` sobre un candidato completo. Los conflictos de transición y las pistas bloqueadas se rechazan antes de tocar el proyecto, todo se deshace en un solo paso y los marcadores conservan su tiempo absoluto. Los subtítulos se desplazan con el contenido y las sílabas cortas no se eliminan.
+
+Pasaron 91 pruebas dirigidas: tres nuevas de atenuación y silencios, dos nuevas de interfaz y regresiones de audio, normalización, exportación, proyectos y recorte. Se midieron las frecuencias antes, durante y después de la voz, la ausencia de duplicación y el desplazamiento de subtítulos y marcadores. Queda pendiente la regresión completa, escuchar con altavoces o audífonos reales, revisar los controles en una ventana física y probar medios largos o con varias pistas.
 
 ### [ ] E08 · Perfiles de marca y plantillas completas
 

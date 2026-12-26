@@ -11,7 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .audio_analysis import (MAX_NOISE_REDUCTION, filter_available, measure_loudness, noise_filter)
-from .audio_tracks import AudioClip, audio_items
+from .audio_tracks import AudioClip, AudioDucking, audio_items
 from .composition import RETIMED_PREROLL_SECONDS, graph_option, primary_tracks
 from .edit_settings import ASPECTS, DEFAULT_CANVAS_BACKGROUND, EXPORT_EDGES, EXPORT_FRAME_RATES, PREVIEW_EDGE, H264Encoder
 from .media import (Cancelled, Media, MediaError, capture, error_message, log_tail, popen, progress_updates,
@@ -124,6 +124,7 @@ class Edit:
     speed: float = 1.0
     normalize_audio: bool = False
     noise_reduction: int = 0
+    ducking: AudioDucking | None = None
 
     @cached_property
     def clips(self):
@@ -186,6 +187,27 @@ class Edit:
             raise MediaError("El color de fondo del lienzo debe usar el formato #RRGGBB.")
         if type(self.normalize_audio) is not bool or not _integer_in_range(self.noise_reduction, 0, MAX_NOISE_REDUCTION):
             raise MediaError("Revisa la normalización y la reducción de ruido del audio.")
+        if self.ducking is not None:
+            if not isinstance(self.ducking, AudioDucking):
+                raise MediaError("Revisa la atenuación automática de audio.")
+            ducking = self.ducking
+            if ducking.voice is not None and ducking.voice >= len(self.audio_tracks):
+                raise MediaError("La fuente de voz de la atenuación no existe en el montaje.")
+            if ducking.target is not None:
+                if ducking.target >= len(self.audio_tracks):
+                    raise MediaError("El destino de la atenuación no existe en el montaje.")
+                if self.audio_tracks[ducking.target].locked:
+                    raise MediaError("Desbloquea la pista de destino para aplicar la atenuación automática.")
+            if check_media and ducking.voice is None and not any(clip.media.has_audio for clip in self.clips):
+                raise MediaError("El video principal no tiene audio para usar como fuente de voz.")
+            if check_media and ducking.target is None and not any(clip.media.has_audio for clip in self.clips):
+                raise MediaError("El video principal no tiene audio para atenuar.")
+            if check_media and ducking.voice is not None and not any(
+                    part.media.has_audio for part in self.audio_tracks[ducking.voice].clips):
+                raise MediaError("La pista de voz elegida no tiene audio.")
+            if check_media and ducking.target is not None and not any(
+                    part.media.has_audio for part in self.audio_tracks[ducking.target].clips):
+                raise MediaError("La pista de destino elegida no tiene audio.")
         edges = (0, *EXPORT_EDGES) if project else (0, PREVIEW_EDGE, *EXPORT_EDGES)
         if type(self.edge) is not int or self.edge not in edges:
             raise MediaError("La resolución del lienzo no es válida.")
@@ -449,31 +471,42 @@ def _audio_fades(sound, span):
     return lead, "".join(filters)
 
 
-def _additional_audio(args, filters, tracks, length, first_input, *, isolated=False, fragment=None, denoise=""):
+def _additional_audio(args, filters, tracks, length, first_input, *, isolated=False, fragment=None, denoise="",
+                      track_lanes=None):
     audio = []
+    mapping = {}
     first, last = fragment or (0, length)
-    audible = ((sound, 100 if isolated else track.volume) for track in tracks if isolated or not track.muted
-               for sound in track.clips if sound.start < last and sound.end > first)
-    for index, (sound, volume) in enumerate(audible, first_input):
-        args.extend(["-protocol_whitelist", "file,pipe"])
-        offset = max(0, first - sound.start)
-        source_start = sound.source_start
-        if fragment:
-            args.extend(["-ss", f"{source_start + offset:.6f}"])
-            source_start = 0
-        args.extend(["-i", sound.media.path])
-        span = min(sound.duration, length - sound.start, sound.media.duration - sound.source_start)
-        lead, fades = (0, "") if isolated else _audio_fades(sound, span)
-        duration = min(span - offset, last - max(first, sound.start))
-        # Los fundidos usan el reloj del clip completo aunque se escuche desde la mitad.
-        clock_start = lead + offset
-        clock = f"+{clock_start:.6f}/TB" if clock_start else ""
-        reset = ",asetpts=PTS-STARTPTS" if clock_start else ""
-        filters.append(f"[{index}:a:{sound.media.audio_index}]atrim=start={source_start:.6f}:duration={duration:.6f},"
-                       f"asetpts=PTS-STARTPTS{clock},{denoise}volume={volume / 100}{fades}{reset},"
-                       f"{_delayed_audio(max(0, sound.start - first))}[added_audio{index}]")
-        audio.append(f"added_audio{index}")
-    return audio
+    input_index = first_input
+    for track_index, track in enumerate(tracks):
+        if not isolated and track.muted:
+            continue
+        lane = track_index if track_lanes is None else track_lanes[track_index]
+        for sound in track.clips:
+            if not (sound.start < last and sound.end > first):
+                continue
+            volume = 100 if isolated else track.volume
+            args.extend(["-protocol_whitelist", "file,pipe"])
+            offset = max(0, first - sound.start)
+            source_start = sound.source_start
+            if fragment:
+                args.extend(["-ss", f"{source_start + offset:.6f}"])
+                source_start = 0
+            args.extend(["-i", sound.media.path])
+            span = min(sound.duration, length - sound.start, sound.media.duration - sound.source_start)
+            lead, fades = (0, "") if isolated else _audio_fades(sound, span)
+            duration = min(span - offset, last - max(first, sound.start))
+            # Los fundidos usan el reloj del clip completo aunque se escuche desde la mitad.
+            clock_start = lead + offset
+            clock = f"+{clock_start:.6f}/TB" if clock_start else ""
+            reset = ",asetpts=PTS-STARTPTS" if clock_start else ""
+            label = f"added_audio{input_index}"
+            filters.append(f"[{input_index}:a:{sound.media.audio_index}]atrim=start={source_start:.6f}:duration={duration:.6f},"
+                           f"asetpts=PTS-STARTPTS{clock},{denoise}volume={volume / 100}{fades}{reset},"
+                           f"{_delayed_audio(max(0, sound.start - first))}[{label}]")
+            audio.append(label)
+            mapping.setdefault(lane, []).append(label)
+            input_index += 1
+    return audio, mapping
 
 
 def _mix_audio(filters, audio, *, limit_single=False, gain_db=0.0):
@@ -489,6 +522,31 @@ def _mix_audio(filters, audio, *, limit_single=False, gain_db=0.0):
         filters.append(f"[{audio[0]}]volume={gain_db:.6f}dB[mix]")
         return "mix"
     return audio[0] if audio else None
+
+
+def _prepare_ducking(tools, edit, window, cancel, directory):
+    plain = replace(edit, ducking=None)
+    target = Path(directory) / "control-voz.wav"
+    start, end = window
+    fragment = None if start <= 1e-9 and abs(end - edit.duration) <= 1e-6 else (start, end)
+    extract_edit_voice(tools, plain, edit.ducking.voice, target, cancel, fragment=fragment,
+                       stereo=True, processed=True)
+    return target
+
+
+def _add_ducking_filters(filters, labels, side_index, ducking):
+    params = ducking.filter()
+    if len(labels) == 1:
+        filters.append(f"[{side_index}:a:0]apad[duck_side0]")
+    else:
+        outputs = "".join(f"[duck_side{index}]" for index in range(len(labels)))
+        filters.append(f"[{side_index}:a:0]apad,asplit={len(labels)}{outputs}")
+    replaced = {}
+    for index, label in enumerate(labels):
+        output = f"ducked_{label}"
+        filters.append(f"[{label}][duck_side{index}]{params}[{output}]")
+        replaced[label] = output
+    return replaced
 
 
 def _extract_edit_voice_impl(tools, edit, source, target, cancel, *, fragment=None, stereo=False,
@@ -512,14 +570,21 @@ def _extract_edit_voice_impl(tools, edit, source, target, cancel, *, fragment=No
     clips = edit.clips
     layers = tuple(layer for layer in edit.overlays if layer.media.has_audio and layer.volume) if mix else ()
     if mix:
-        tracks = tuple(track for track in edit.audio_tracks if not track.muted and track.volume)
+        track_lanes = tuple(index for index, track in enumerate(edit.audio_tracks)
+                            if not track.muted and track.volume)
+        tracks = tuple(edit.audio_tracks[index] for index in track_lanes)
     elif main:
-        tracks = ()
+        track_lanes, tracks = (), ()
     elif processed:
         track = edit.audio_tracks[source]
         tracks = (replace(track, muted=False, volume=0) if track.muted else track,)
+        track_lanes = (source,)
     else:
-        tracks = (edit.audio_tracks[source],)
+        tracks, track_lanes = (edit.audio_tracks[source],), (source,)
+    ducking = edit.ducking
+    apply_ducking = (ducking is not None and ducking.intensity > 0
+                     and (mix or (source is None and ducking.target is None)
+                          or (type(source) is int and ducking.target == source)))
     # El limitador tiene memoria. Conserva su estado cerca de los bordes al escuchar solo un tramo.
     contributors = (any(clip.media.has_audio for clip in clips)
                     + sum(overlay_span(layer, length) > 0 for layer in layers)
@@ -559,10 +624,29 @@ def _extract_edit_voice_impl(tools, edit, source, target, cancel, *, fragment=No
             _layer_input(args, layer, seek=layer.source_start + offset, cycle=cycle, fps=fps, offset=offset, span=span)
             audio.append(_layer_audio(filters, layer, index, span, fps=fps, offset=offset, denoise=denoise))
             index += 1
-        audio.extend(_additional_audio(args, filters, tracks, length, index, isolated=not effects, fragment=bounds,
-                                       denoise=denoise))
+        added_audio, track_streams = _additional_audio(
+            args, filters, tracks, length, index, isolated=not effects, fragment=bounds, denoise=denoise,
+            track_lanes=track_lanes)
+        audio.extend(added_audio)
+        duck_directory = None
+        if apply_ducking:
+            target_labels = (([audio[0]] if audio else []) if ducking.target is None
+                             else track_streams.get(ducking.target, []))
+            if target_labels:
+                duck_directory = TemporaryDirectory(prefix="mvs-control-voz-")
+                try:
+                    side = _prepare_ducking(tools, edit, window, cancel, Path(duck_directory.name))
+                except BaseException:
+                    duck_directory.cleanup()
+                    raise
+                side_index = sum(1 for item in args if item == "-i")
+                args.extend(["-protocol_whitelist", "file,pipe", "-i", str(side)])
+                replaced = _add_ducking_filters(filters, target_labels, side_index, ducking)
+                audio = [replaced.get(label, label) for label in audio]
         stream = _mix_audio(filters, audio, limit_single=contributors > 1, gain_db=gain_db)
         if stream is None and fragment is None:
+            if duck_directory is not None:
+                duck_directory.cleanup()
             raise MediaError("La fuente elegida no contiene audio dentro del montaje.")
         ratio = 48000 // rate
         origin_sample = origin * (48000 // fps)
@@ -575,8 +659,12 @@ def _extract_edit_voice_impl(tools, edit, source, target, cancel, *, fragment=No
         layout = "stereo" if stereo else "mono"
         filters.append(f"{inlet}{phase},aformat=sample_rates={rate}:channel_layouts={layout},"
                        f"atrim=start_sample={skip}:end_sample={skip + samples},asetpts=PTS-STARTPTS[voice]")
-        capture([*args, *graph_option(target.with_suffix(".ffgraph"), filters), "-map", "[voice]",
-                 "-ac", "2" if stereo else "1", "-ar", str(rate), "-c:a", "pcm_s16le", target], cancel)
+        try:
+            capture([*args, *graph_option(target.with_suffix(".ffgraph"), filters), "-map", "[voice]",
+                     "-ac", "2" if stereo else "1", "-ar", str(rate), "-c:a", "pcm_s16le", target], cancel)
+        finally:
+            if duck_directory is not None:
+                duck_directory.cleanup()
 
 
 def normalization_gain(tools, edit, cancel):
@@ -637,7 +725,7 @@ def _preview_spans(edit, first, last):
 
 
 def command(tools, edit, target, preview, encoder=H264Encoder.CPU, *, fragment=None, cycles=None,
-            gain_db=0.0, cancel=None):
+            gain_db=0.0, cancel=None, sidechain=None):
     width, height = edit.dimensions()
     first, last = fragment or (0, edit.duration)
     length = last - first
@@ -670,8 +758,19 @@ def command(tools, edit, target, preview, encoder=H264Encoder.CPU, *, fragment=N
         if layer.media.has_audio:
             audio.append(_layer_audio(filters, layer, index, span, fps=edit.fps, offset=offset, denoise=denoise))
         index += 1
-    audio.extend(_additional_audio(args, filters, edit.audio_tracks, edit.duration, index, fragment=fragment,
-                                   denoise=denoise))
+    added_audio, track_streams = _additional_audio(args, filters, edit.audio_tracks, edit.duration, index,
+                                                   fragment=fragment, denoise=denoise)
+    audio.extend(added_audio)
+    if edit.ducking is not None and edit.ducking.intensity > 0:
+        if sidechain is None:
+            raise MediaError("Falta preparar la señal de control de la atenuación.")
+        target_labels = (([primary_audio] if primary_audio else []) if edit.ducking.target is None
+                         else track_streams.get(edit.ducking.target, []))
+        if target_labels:
+            side_index = sum(1 for item in args if item == "-i")
+            args.extend(["-protocol_whitelist", "file,pipe", "-i", str(sidechain)])
+            replaced = _add_ducking_filters(filters, target_labels, side_index, edit.ducking)
+            audio = [replaced.get(label, label) for label in audio]
     if edit.cues or edit.titles:
         text = f"settb=AVTB,setpts=PTS+{first:.6f}/TB,ass=edit.ass,setpts=PTS-STARTPTS" if first else "ass=edit.ass"
         filters.append(f"[{video}]{text}[captioned]")
@@ -817,7 +916,7 @@ def render_frame(tools, edit, position, cancel, *, separate_text=False, editable
 
 
 def _render_mp4(tools, edit, output, cancel, progress, preview, encoder, fragment=None, *, cycles=None,
-                normalize_gain=0.0):
+                normalize_gain=0.0, sidechain=None):
     if cancel.is_set():
         raise Cancelled("Exportación cancelada.")
     work = output.parent
@@ -826,6 +925,8 @@ def _render_mp4(tools, edit, output, cancel, progress, preview, encoder, fragmen
         options["cycles"] = cycles
     if abs(normalize_gain) > 1e-9:
         options["gain_db"] = normalize_gain
+    if sidechain is not None:
+        options["sidechain"] = sidechain
     cmd = command(tools, edit, output, preview, encoder, **options)
     inputs = cmd.count("-i")
     units = windows_command_units(cmd)
@@ -915,10 +1016,13 @@ def export_mp4(tools, edit, destination, cancel, progress, *, preview=False, ove
             on_encoder(encoder)
         cycles = _prepare_overlay_cycles(tools, edit.overlays, fragment or (0, edit.duration), edit.fps,
                                          work, cancel, edit.dimensions())
+        sidechain = None
+        if edit.ducking is not None and edit.ducking.intensity > 0:
+            sidechain = _prepare_ducking(tools, edit, fragment or (0, edit.duration), cancel, work)
         options = {"cycles": cycles} if cycles else {}
         try:
             _render_mp4(tools, edit, output, cancel, progress, preview, encoder, fragment,
-                        normalize_gain=normalize_gain, **options)
+                        normalize_gain=normalize_gain, sidechain=sidechain, **options)
         except _RenderFailed:
             if cancel.is_set():
                 raise Cancelled("Exportación cancelada.") from None
@@ -929,7 +1033,7 @@ def export_mp4(tools, edit, destination, cancel, progress, *, preview=False, ove
             if on_encoder is not None:
                 on_encoder(H264Encoder.CPU)
             _render_mp4(tools, edit, output, cancel, progress, preview, H264Encoder.CPU, fragment,
-                        normalize_gain=normalize_gain, **options)
+                        normalize_gain=normalize_gain, sidechain=sidechain, **options)
         if cancel.is_set():
             raise Cancelled("Exportación cancelada.")
         publish_output(output, target, overwrite)

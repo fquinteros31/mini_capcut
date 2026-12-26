@@ -5,6 +5,42 @@ from dataclasses import dataclass, replace
 
 from .media import Media
 
+MAX_DUCKING_INTENSITY = 100
+MAX_DUCKING_ATTACK = 2000
+MAX_DUCKING_RELEASE = 9000
+
+
+@dataclass(frozen=True)
+class AudioDucking:
+    voice: int | None
+    target: int | None
+    intensity: int = 60
+    attack_ms: int = 120
+    release_ms: int = 450
+
+    def __post_init__(self):
+        if (type(self.voice) not in (int, type(None)) or type(self.target) not in (int, type(None))
+                or type(self.voice) is int and self.voice < 0
+                or type(self.target) is int and self.target < 0):
+            raise ValueError("Revisa la fuente de voz y el destino de la atenuación.")
+        if self.voice == self.target:
+            raise ValueError("La fuente de voz y el destino deben ser distintos.")
+        limits = ((self.intensity, 0, MAX_DUCKING_INTENSITY),
+                  (self.attack_ms, 1, MAX_DUCKING_ATTACK),
+                  (self.release_ms, 1, MAX_DUCKING_RELEASE))
+        if not all(type(value) is int and low <= value <= high for value, low, high in limits):
+            raise ValueError("Revisa la intensidad, el ataque y la recuperación de la atenuación.")
+        if self.intensity == 0:
+            raise ValueError("La intensidad de la atenuación debe ser mayor que cero.")
+
+    def filter(self):
+        progress = self.intensity / 100
+        threshold = 0.12 * (1 - progress) + 0.005
+        ratio = 1 + 19 * progress
+        return (f"sidechaincompress=threshold={threshold:.4f}:ratio={ratio:.2f}:"
+                f"attack={self.attack_ms}:release={self.release_ms}:makeup=1:knee=2.5:"
+                "link=average:detection=rms")
+
 
 @dataclass(frozen=True)
 class AudioPart:

@@ -6608,3 +6608,135 @@ class InterfaceTests(unittest.TestCase):
                 self.assertIn("Sin saturación", dialog.warning_label.text())
             finally:
                 close_mixer(dialog)
+
+    def test_audio_mixer_ducking_controls_and_before_comparison(self):
+        from PySide6.QtWidgets import QApplication
+
+        from mi_video_studio.audio_tracks import AudioClip, AudioDucking
+        from mi_video_studio.media import Media
+        from mi_video_studio.render import Edit
+        from mi_video_studio.ui.audio_mixer import AudioMixer
+
+        app = QApplication.instance() or QApplication([])
+        video = Media(Path("video.mp4"), 3, 160, 90, 30, True)
+        music = Media(Path("music.wav"), 3, 0, 0, 0, True)
+        voice = Media(Path("voice.wav"), 1, 0, 0, 0, True)
+        edit = Edit(video, 0, 3, edge=0, sound=AudioClip(music, 0, 3, name="Música"),
+                    extra_audio=(AudioClip(voice, 1, 1, name="Voz"),))
+        dialog = AudioMixer(None, None, edit, 0)
+        self.assertTrue(dialog.ducking_enabled.isEnabled())
+        self.assertIn("Sin atenuación", dialog.ducking_status.text())
+        dialog.ducking_enabled.setChecked(True)
+        dialog.ducking_voice.setCurrentIndex(dialog.ducking_voice.findData(1))
+        dialog.ducking_target.setCurrentIndex(dialog.ducking_target.findData(0))
+        dialog.ducking_intensity.setValue(75)
+        dialog.ducking_attack.setValue(100)
+        dialog.ducking_release.setValue(350)
+        self.assertEqual(dialog.edit.ducking, AudioDucking(1, 0, 75, 100, 350))
+        self.assertTrue(dialog.apply.isEnabled())
+        self.assertIn("no se suma dos veces", dialog.ducking_status.text())
+        dialog.ducking_before.setChecked(True)
+        self.assertIsNone(dialog.listen.edit.ducking)
+        self.assertEqual(dialog.edit.ducking, AudioDucking(1, 0, 75, 100, 350))
+        dialog.ducking_before.setChecked(False)
+        self.assertEqual(dialog.listen.edit.ducking, dialog.edit.ducking)
+        dialog.ducking_voice.setCurrentIndex(dialog.ducking_voice.findData(0))
+        dialog.ducking_target.setCurrentIndex(dialog.ducking_target.findData(0))
+        self.assertIn("distintos", dialog.ducking_status.text())
+        self.assertFalse(dialog.apply.isEnabled())
+        dialog.reject()
+        dialog.deleteLater()
+        app.processEvents()
+
+    def test_silence_dialog_detection_and_main_window_atomic_markers_undo(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication, QDialog
+
+        from mi_video_studio.audio_tracks import AudioClip
+        from mi_video_studio.projects import Marker, Project
+        from mi_video_studio.render import Edit
+        from mi_video_studio.silence import apply_silence_removals, detect_silences
+        from mi_video_studio.subtitles import Cue, Word
+        from mi_video_studio.ui.main_window import MainWindow
+        from mi_video_studio.ui.silence_dialog import RemoveSilencesDialog
+
+        app = QApplication.instance() or QApplication([])
+        tools = Tools.detect()
+        with TemporaryDirectory(prefix="mvs-e07-interfaz-") as directory:
+            root = Path(directory).resolve()
+            video, source = root / "base.mp4", root / "voz.wav"
+            capture([tools.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=blue:s=160x90:r=30:d=4",
+                     "-c:v", "libx264", "-pix_fmt", "yuv420p", video])
+            capture([tools.ffmpeg, "-v", "error",
+                     "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=0.8",
+                     "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000:d=2",
+                     "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1.2",
+                     "-filter_complex",
+                     "[0:a]aresample=48000,aformat=channel_layouts=stereo[a];"
+                     "[1:a]aresample=48000,aformat=channel_layouts=stereo[b];"
+                     "[2:a]aresample=48000,aformat=channel_layouts=stereo[c];"
+                     "[a][b][c]concat=n=3:v=0:a=1[out]",
+                     "-map", "[out]", "-c:a", "pcm_s16le", source])
+            video_media, audio_media = tools.probe(video), tools.probe(source)
+            cue = Cue(2.9, 3.4, "Después", (Word(2.9, 3.4, "Después"),))
+            edit = Edit(video_media, 0, 4, edge=0, fps=30, sound=AudioClip(audio_media, 0, 4, name="Voz"),
+                        cues=(cue,))
+            markers = (Marker(1000, "Uno"), Marker(3000, "Dos"))
+            dialog = RemoveSilencesDialog(None, tools, edit)
+            dialog.show()
+
+            def until(condition, timeout=12):
+                deadline = time.monotonic() + timeout
+                while not condition() and time.monotonic() < deadline:
+                    QTest.qWait(30)
+                self.assertTrue(condition())
+
+            try:
+                dialog._detect()
+                until(lambda: dialog.jobs.cancel is None and dialog.table.rowCount() > 0)
+                self.assertEqual(dialog.table.rowCount(), 1)
+                self.assertIn("Margen de seguridad", dialog.summary.text())
+                self.assertIn("Duración resultante", dialog.summary.text())
+                self.assertTrue(dialog.apply.isEnabled())
+                dialog.table.item(0, 0).setCheckState(Qt.CheckState.Unchecked)
+                self.assertFalse(dialog.apply.isEnabled())
+                self.assertIn("Marca al menos", dialog.status.text())
+                dialog.table.item(0, 0).setCheckState(Qt.CheckState.Checked)
+                self.assertTrue(dialog.apply.isEnabled())
+                candidate = dialog.result_edit
+                self.assertLess(candidate.duration, edit.duration - 1.5)
+            finally:
+                dialog.reject()
+                until(lambda: dialog.jobs.cancel is None)
+                dialog.deleteLater()
+                app.processEvents()
+
+            project = Project((video_media, audio_media), edit, markers=markers)
+            window = MainWindow()
+            window.project_menu.checkpoints = root / "recovery"
+            window.project_menu.checkpoint = root / "recovery" / "check.mvs"
+            window.show()
+            try:
+                window.restore_project(project)
+
+                def accept(dialog):
+                    dialog.result_edit = apply_silence_removals(
+                        edit, detect_silences(tools, edit, -45, 0.8, Event()), margin=0.08)
+                    return QDialog.DialogCode.Accepted
+
+                with patch.object(RemoveSilencesDialog, "exec", accept):
+                    window.remove_silences()
+                changed = window.project_snapshot()
+                self.assertAlmostEqual(changed.edit.duration, candidate.duration, places=3)
+                self.assertEqual(changed.markers, markers)
+                self.assertNotEqual(changed.edit.cues, edit.cues)
+                self.assertAlmostEqual(changed.edit.cues[0].start, candidate.cues[0].start, places=3)
+                window.project_menu.undo()
+                self.assertEqual(window.project_snapshot(), project)
+                window.project_menu.redo()
+                self.assertEqual(window.project_snapshot().edit.duration, changed.edit.duration)
+                self.assertEqual(window.project_snapshot().markers, markers)
+            finally:
+                discard_and_close(window)
+                app.processEvents()

@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from .audio_tracks import AudioPart, audio_items
+from .audio_tracks import AudioDucking, AudioPart, audio_items
 from .edit_settings import DEFAULT_CANVAS_BACKGROUND
 from .groups import clean_groups, groups
 from .media import Cancelled, Media, MediaError, protect_sources, publish_output
@@ -20,7 +20,7 @@ from .subtitles import (CAPTION_BOUNCE_DEFAULTS, CAPTION_FADE_DEFAULTS, CAPTION_
 from .titles import DEFAULT_TITLE_DESIGN, Title
 
 FORMAT = "mi-video-studio"
-VERSION = 32
+VERSION = 33
 SUFFIX = ".mvs"
 MAX_MARKER_LABEL = 60
 FADE_PHASE_FIELDS = ("fade_in_phase", "fade_out_phase")
@@ -89,7 +89,9 @@ def save_project(path, project, *, overwrite=False, copied_paths=None, recovery_
         edit.validate(project=True)
     custom_style = edit.style.to_record() if edit and isinstance(edit.style, CaptionStyle) else None
     version = 1
-    if edit and edit.noise_reduction:
+    if edit and edit.ducking is not None:
+        version = 33
+    elif edit and edit.noise_reduction:
         version = 32
     elif edit and edit.normalize_audio:
         version = 31
@@ -173,6 +175,8 @@ def save_project(path, project, *, overwrite=False, copied_paths=None, recovery_
             composition["normalize_audio"] = True
         if edit.noise_reduction:
             composition["noise_reduction"] = edit.noise_reduction
+        if edit.ducking is not None:
+            composition["ducking"] = asdict(edit.ducking)
         if custom_style is not None:
             composition["style"] = custom_style
         if edit.caption_height:
@@ -534,6 +538,12 @@ def _decode_edit(data, media, version):
             raise ValueError("La normalización de audio requiere la versión 31 del proyecto.")
         if version < 32 and "noise_reduction" in settings:
             raise ValueError("La reducción de ruido requiere la versión 32 del proyecto.")
+        if "ducking" in settings:
+            if version < 33:
+                raise ValueError("La atenuación automática de audio requiere la versión 33 del proyecto.")
+            if not isinstance(settings["ducking"], dict):
+                raise ValueError("La atenuación automática debe ser un objeto.")
+            settings = settings | {"ducking": AudioDucking(**settings["ducking"])}
         if "normalize_audio" in settings and type(settings["normalize_audio"]) is not bool:
             raise ValueError("La normalización de audio debe ser verdadera o falsa.")
         if "noise_reduction" in settings and (type(settings["noise_reduction"]) is not int

@@ -60,6 +60,7 @@ class Inspector(QTabWidget):
         self.audio_part_index = 0
         self.normalize_audio = False
         self.noise_reduction = 0
+        self.ducking = None
         self.caption_height = 0
         composition = QWidget()
         layout = QFormLayout(composition)
@@ -595,7 +596,8 @@ class Inspector(QTabWidget):
                                overlay=layers[0] if layers else None, extra_overlays=layers[1:],
                                cues=cues, style=self.style.currentData(), titles=titles, caption_height=self.caption_height,
                                sound=tracks[0] if tracks else None, extra_audio=tracks[1:],
-                               normalize_audio=self.normalize_audio, noise_reduction=self.noise_reduction)
+                               normalize_audio=self.normalize_audio, noise_reduction=self.noise_reduction,
+                               ducking=self.ducking)
 
     def set_caption_style(self, style):
         with QSignalBlocker(self.style):
@@ -610,6 +612,7 @@ class Inspector(QTabWidget):
     def restore(self, edit):
         self.normalize_audio = edit.normalize_audio
         self.noise_reduction = edit.noise_reduction
+        self.ducking = edit.ducking
         self.caption_height = edit.caption_height
         self.set_clips(edit.clips)
         self.set_caption_style(edit.style)

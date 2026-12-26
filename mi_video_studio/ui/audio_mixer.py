@@ -8,10 +8,10 @@ from threading import Event
 
 from PySide6.QtCore import QSignalBlocker, QTimer, Qt, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QGridLayout, QHBoxLayout,
-                               QLabel, QPushButton, QScrollArea, QSlider, QVBoxLayout, QWidget)
+                               QLabel, QPushButton, QScrollArea, QSlider, QSpinBox, QVBoxLayout, QWidget)
 
 from ..audio_analysis import NORMALIZE_TARGET_LUFS, analyze_wav
-from ..audio_tracks import audio_track_name
+from ..audio_tracks import AudioDucking, audio_track_name
 from ..export_review import active_audio
 from ..media import Cancelled
 from ..render import extract_edit_voice
@@ -174,6 +174,80 @@ class AudioMixer(QDialog):
         processing.addWidget(self.denoise_before)
         processing.addStretch()
         layout.addLayout(processing)
+        has_main_audio = any(clip.media.has_audio for clip in edit.clips)
+        voice_options = [("Video principal", None)] if has_main_audio else []
+        target_options = [("Video principal", None)] if has_main_audio else []
+        for index, track in enumerate(edit.audio_tracks):
+            if any(part.media.has_audio for part in track.clips):
+                label = f"Pista {index + 1} · {audio_track_name(track, index)}"
+                voice_options.append((label, index))
+                if not track.locked:
+                    target_options.append((label, index))
+        possible = [(voice, target) for voice, _ in voice_options for target, _ in target_options if voice != target]
+        self.ducking_enabled = QCheckBox("Atenuar música con voz")
+        self.ducking_enabled.setToolTip("Usa una fuente de voz separada como control de la atenuación; la voz no se "
+                                        "duplica en la mezcla.")
+        self.ducking_voice = QComboBox()
+        self.ducking_voice.setAccessibleName("Fuente de voz para atenuar")
+        self.ducking_target = QComboBox()
+        self.ducking_target.setAccessibleName("Destino de la atenuación con voz")
+        for label, value in voice_options:
+            self.ducking_voice.addItem(label, value)
+        for label, value in target_options:
+            self.ducking_target.addItem(label, value)
+        stored = edit.ducking
+        if stored is not None:
+            voice_index = self.ducking_voice.findData(stored.voice)
+            target_index = self.ducking_target.findData(stored.target)
+            if voice_index >= 0:
+                self.ducking_voice.setCurrentIndex(voice_index)
+            if target_index >= 0:
+                self.ducking_target.setCurrentIndex(target_index)
+        elif possible:
+            preferred = next((pair for pair in possible if pair[0] is None), possible[0])
+            self.ducking_voice.setCurrentIndex(self.ducking_voice.findData(preferred[0]))
+            self.ducking_target.setCurrentIndex(self.ducking_target.findData(preferred[1]))
+        self.ducking_intensity = percent(stored.intensity if stored else 60, minimum=1, maximum=100)
+        self.ducking_attack = QSpinBox()
+        self.ducking_attack.setRange(1, 2000)
+        self.ducking_attack.setSuffix(" ms")
+        self.ducking_attack.setValue(stored.attack_ms if stored else 120)
+        self.ducking_attack.setKeyboardTracking(False)
+        self.ducking_release = QSpinBox()
+        self.ducking_release.setRange(1, 9000)
+        self.ducking_release.setSuffix(" ms")
+        self.ducking_release.setValue(stored.release_ms if stored else 450)
+        self.ducking_release.setKeyboardTracking(False)
+        self.ducking_enabled.setChecked(stored is not None)
+        if not possible:
+            self.ducking_enabled.setEnabled(False)
+            self.ducking_enabled.setChecked(False)
+            self.ducking_enabled.setToolTip("Necesitas al menos dos fuentes de audio distintas para atenuar con voz.")
+        self.ducking_before = QCheckBox("Oír sin atenuación de voz")
+        self.ducking_before.toggled.connect(self._refresh)
+        self.ducking_enabled.toggled.connect(self._changed)
+        self.ducking_voice.currentIndexChanged.connect(self._changed)
+        self.ducking_target.currentIndexChanged.connect(self._changed)
+        self.ducking_intensity.valueChanged.connect(self._changed)
+        self.ducking_attack.valueChanged.connect(self._changed)
+        self.ducking_release.valueChanged.connect(self._changed)
+        ducking_box = QGridLayout()
+        ducking_box.addWidget(self.ducking_enabled, 0, 0, 1, 4)
+        ducking_box.addWidget(QLabel("Voz"), 1, 0)
+        ducking_box.addWidget(self.ducking_voice, 1, 1)
+        ducking_box.addWidget(QLabel("Destino"), 1, 2)
+        ducking_box.addWidget(self.ducking_target, 1, 3)
+        ducking_box.addWidget(QLabel("Intensidad"), 2, 0)
+        ducking_box.addWidget(self.ducking_intensity, 2, 1)
+        ducking_box.addWidget(QLabel("Ataque"), 2, 2)
+        ducking_box.addWidget(self.ducking_attack, 2, 3)
+        ducking_box.addWidget(QLabel("Recuperación"), 3, 0)
+        ducking_box.addWidget(self.ducking_release, 3, 1)
+        ducking_box.addWidget(self.ducking_before, 3, 2, 1, 2)
+        layout.addLayout(ducking_box)
+        self.ducking_status = QLabel()
+        self.ducking_status.setWordWrap(True)
+        layout.addWidget(self.ducking_status)
         self.meter_label = QLabel("Analizando niveles…")
         self.meter_label.setWordWrap(True)
         layout.addWidget(self.meter_label)
@@ -209,13 +283,41 @@ class AudioMixer(QDialog):
         if not noise and self.denoise_before.isChecked():
             with QSignalBlocker(self.denoise_before):
                 self.denoise_before.setChecked(False)
+        ducking_enabled = self.ducking_enabled.isChecked() and self.ducking_enabled.isEnabled()
+        for widget in (self.ducking_voice, self.ducking_target, self.ducking_intensity, self.ducking_attack,
+                       self.ducking_release):
+            widget.setEnabled(ducking_enabled)
+        ducking = None
+        ducking_error = ""
+        if ducking_enabled:
+            try:
+                ducking = AudioDucking(voice=self.ducking_voice.currentData(),
+                                       target=self.ducking_target.currentData(),
+                                       intensity=self.ducking_intensity.value(),
+                                       attack_ms=self.ducking_attack.value(),
+                                       release_ms=self.ducking_release.value())
+                if type(ducking.target) is int and tracks[ducking.target].locked:
+                    raise ValueError("La pista de destino está bloqueada.")
+            except ValueError as error:
+                ducking = None
+                ducking_error = str(error)
+        self.ducking_before.setEnabled(ducking is not None)
+        if ducking is None and self.ducking_before.isChecked():
+            with QSignalBlocker(self.ducking_before):
+                self.ducking_before.setChecked(False)
+        self.ducking_status.setText(ducking_error or (
+            "La fuente de voz solo controla la atenuación y no se suma dos veces a la mezcla."
+            if ducking is not None else "Sin atenuación automática."))
         self.edit = replace(edit.with_audio_tracks(tracks), volume=clips[0].volume, following_clips=clips[1:],
                             overlay=layers[0] if layers else None, extra_overlays=layers[1:],
-                            normalize_audio=self.normalize.isChecked(), noise_reduction=noise)
-        self.apply.setEnabled(self.edit != edit)
+                            normalize_audio=self.normalize.isChecked(), noise_reduction=noise, ducking=ducking)
+        self.apply.setEnabled(self.edit != edit and not ducking_error)
         listen_edit = edit if self.before.isChecked() else self.edit
-        if not self.before.isChecked() and self.denoise_before.isChecked():
-            listen_edit = replace(listen_edit, noise_reduction=0)
+        if not self.before.isChecked():
+            if self.denoise_before.isChecked():
+                listen_edit = replace(listen_edit, noise_reduction=0)
+            if self.ducking_before.isChecked() and listen_edit.ducking is not None:
+                listen_edit = replace(listen_edit, ducking=None)
         self.listen.edit = listen_edit
         start = self.start.value()
         if any(active_audio(self.listen.edit)):
