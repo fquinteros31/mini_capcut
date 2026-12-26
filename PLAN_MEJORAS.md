@@ -4,7 +4,7 @@ Revisión del código fuente local del 14 de diciembre de 2026. El código revis
 
 ## Cómo empezar
 
-**A01–A08, B01–B08, C01–C07, D01–D07 y E01–E02 implementadas. Quedan pendientes la evaluación visual en movimiento de D04 y la validación con voz chilena de D05. Siguiente entrega → E03, congelar un fotograma.**
+**A01–A08, B01–B08, C01–C07, D01–D07 y E01–E03 implementadas. Quedan pendientes la evaluación visual en movimiento de D04 y la validación con voz chilena de D05. Siguiente entrega → E04, más transiciones, efectos y movimiento.**
 
 **Ajustes solicitados antes de continuar D03.** La biblioteca del proyecto permite quitar un medio en uso con confirmación y Deshacer. Los menús de medios y bloques ofrecen el acceso al recorte de personas y al chroma verde. El menú de la fila de una capa permite quitar esa capa. Una superposición añadida al final se coloca antes para que quede visible. El monitor refresca el montaje al salir del lienzo y al mover el cabezal. La línea de tiempo tiene reproducción y pausa de la edición. El atajo Esc actúa también con la ventana de video en pantalla completa. Estos ajustes amplían C02, C03 y C04 y aprovechan el chroma de D03. D04 conserva las mejoras de calidad del recorte.
 
@@ -369,9 +369,13 @@ Desarrollar cada función con modelo, validación, control, vista previa, guarda
 
 La composición ajusta los tiempos de video antes de fijar los FPS y remuestrea el audio al mismo factor. Esto cambia el tono. Se eligió este método porque `atempo` adelantó el pitido sintético unos 56 ms a 0,5×, más de un fotograma a 30 FPS. El mismo reloj se usa en el monitor, los tramos, el MP4 y la extracción de voz. Los cortes, las transiciones y el acceso al archivo original convierten entre tiempo de montaje y tiempo de origen.
 
-### [ ] E03 · Congelar e invertir de forma acotada
+### [x] E03 · Congelar e invertir de forma acotada
 
-Para congelar, extraer el fotograma de origen elegido sin subtítulos ni capas del proyecto, persistir como imagen derivada con A08 e insertar con duración editable usando la pista de fotos. Evitar aplicar dos veces ajustes. Avisar qué ocurre con el sonido y el resto de las pistas. Para invertir, procesar solo el intervalo seleccionado en fragmentos limitados con presupuesto de memoria, invertir el orden al recomponer, ofrecer invertir también audio o silenciar. Evitar cargar un video largo completo en memoria. Probar tres colores con tonos distintos, exactitud de extremos, continuidad, cancelación y reapertura sin caché.
+**Implementada y verificada el 26 de diciembre de 2026.** **Congelar fotograma…** en el menú de un clip de video extrae el fotograma del archivo original en el instante elegido, sin capas ni subtítulos del proyecto, lo verifica y lo guarda como PNG en `.derived` mediante la copia verificada de A08. Lo inserta después del clip como imagen fija con duración editable usando la pista de fotos, conserva el ajuste de imagen y la transición del clip sin aplicar dos veces la transformación, y avisa de que no tendrá sonido y de que las demás pistas mantienen sus tiempos. La imagen reabre desde un proyecto guardado sin depender de la caché.
+
+**Invertir clip…** procesa solo el tramo de origen del clip seleccionado en fragmentos acotados por un presupuesto de memoria configurable, invierte cada fragmento y recompone el resultado en orden inverso. Permite invertir el audio o silenciar el clip. El resultado se guarda como video derivado persistente en `.derived` y sustituye el clip conservando duración, velocidad, transición, grupo y ajustes. El archivo original no se modifica y el proyecto sigue usando la versión 27 del formato.
+
+Se verificaron cinco pruebas nuevas de derivados, ocho de secuencia, 25 de proyectos, tres de secuencia PNG y una de interfaz con Qt sin pantalla y FFmpeg local: tres colores con tonos distintos en fragmentos de medio segundo, extremos coincidentes, continuidad de 30 fotogramas por color, inversión de audio, silencio, tramo parcial, cancelación sin publicar derivados, reapertura sin caché, Deshacer y Rehacer. Queda pendiente la regresión completa, probar videos largos reales, tasa variable, transparencia al invertir y revisar los controles en una ventana física.
 
 ### [ ] E04 · Más transiciones, efectos y movimiento
 

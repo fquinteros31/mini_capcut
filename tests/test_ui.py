@@ -6306,3 +6306,85 @@ class InterfaceTests(unittest.TestCase):
             finally:
                 discard_and_close(window)
                 app.processEvents()
+
+    def test_freeze_and_reverse_clip_use_persistent_derived_media(self):
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication, QDialog
+
+        from mi_video_studio import ai_runtime
+        from mi_video_studio.ui.derived_dialogs import FreezeDialog, ReverseDialog
+        from mi_video_studio.ui.main_window import MainWindow
+
+        app = QApplication.instance() or QApplication([])
+        tools = Tools.detect()
+        with TemporaryDirectory(prefix="mvs-e03-interfaz-") as directory:
+            root = Path(directory).resolve()
+            source = root / "base.mkv"
+            capture([tools.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=blue:s=160x90:r=30:d=2",
+                     "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2",
+                     "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", "-shortest", source])
+            derived = root / ".derived"
+            window = MainWindow()
+            window.project_menu.checkpoints = root / "recovery"
+            window.project_menu.checkpoint = root / "recovery" / "check.mvs"
+            window.show()
+
+            def until(condition):
+                timeout = time.monotonic() + 20
+                while not condition() and time.monotonic() < timeout:
+                    QTest.qWait(30)
+                self.assertTrue(condition())
+
+            try:
+                with patch.object(ai_runtime, "derived_media_root", return_value=derived):
+                    window.import_media([str(source)])
+                    until(lambda: window.inspector.base is not None and window.jobs.cancel is None)
+
+                    def accept_freeze(dialog):
+                        dialog.moment.setValue(0.5)
+                        dialog.duration.setValue(1.25)
+                        self.assertIn("no tendrá sonido", dialog.summary.text())
+                        self.assertIn("demás pistas", dialog.summary.text())
+                        dialog.accept()
+                        return QDialog.DialogCode.Accepted
+
+                    with patch.object(FreezeDialog, "exec", accept_freeze):
+                        window.freeze_clip()
+                        until(lambda: window.jobs.cancel is None and len(window.inspector.clips) == 2)
+                    clips = window.inspector.clips
+                    self.assertTrue(clips[1].media.still)
+                    self.assertEqual(clips[1].duration, 1.25)
+                    self.assertEqual(clips[1].media.path.parent, derived.resolve())
+                    self.assertEqual(window.inspector.clip_index, 1)
+                    self.assertEqual(clips[0].media.path, source.resolve())
+
+                    window.select_clip(0)
+
+                    def accept_reverse(dialog):
+                        dialog.audio.setCurrentIndex(dialog.audio.findData(True))
+                        self.assertIn("audio del clip también se invertirá", dialog.summary.text())
+                        dialog.audio.setCurrentIndex(dialog.audio.findData(False))
+                        self.assertIn("no tendrá sonido", dialog.summary.text())
+                        dialog.audio.setCurrentIndex(dialog.audio.findData(True))
+                        dialog.accept()
+                        return QDialog.DialogCode.Accepted
+
+                    with patch.object(ReverseDialog, "exec", accept_reverse):
+                        window.reverse_clip()
+                        until(lambda: window.jobs.cancel is None
+                              and window.inspector.clips[0].media.path != source.resolve())
+                    reversed_clip = window.inspector.clips[0]
+                    self.assertFalse(reversed_clip.media.still)
+                    self.assertAlmostEqual(reversed_clip.duration, 2.0, delta=0.06)
+                    self.assertEqual(reversed_clip.start, 0)
+                    self.assertEqual(reversed_clip.media.path.parent, derived.resolve())
+                    self.assertEqual(len(window.inspector.clips), 2)
+
+                    window.project_menu.undo()
+                    self.assertEqual(window.inspector.clips[0].media.path, source.resolve())
+                    self.assertEqual(len(window.inspector.clips), 2)
+                    window.project_menu.redo()
+                    self.assertEqual(window.inspector.clips[0].media.path, reversed_clip.media.path)
+            finally:
+                discard_and_close(window)
+                app.processEvents()

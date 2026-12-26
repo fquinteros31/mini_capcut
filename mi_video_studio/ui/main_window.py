@@ -17,6 +17,7 @@ from ..ai_runtime import (LANGUAGES, ai_available, install_ai, persist_matte, re
 from ..audio_tracks import AudioPart, audio_index, audio_items, audio_track_name, available_start
 from ..block_copy import copy_blocks, paste_blocks
 from ..components import VERSION, install_ffmpeg, verify_ffmpeg
+from ..derived_media import freeze_frame, reverse_media
 from ..edit_settings import DEFAULT_CANVAS_BACKGROUND
 from ..groups import clean_groups, set_group
 from ..library import MemeSettings, chroma_available, inspect_library, save_asset, verify_asset
@@ -35,6 +36,7 @@ from .dialogs import AlignmentReviewDialog, CaptionDialog, SpeechDialog, SpeechD
 from .brand_dictionary import edit_dictionary, review_dictionary
 from .clip_dialog import ClipDialog
 from .components_dialog import MODEL_ACTIONS, ComponentAction, ComponentsDialog
+from .derived_dialogs import FreezeDialog, ReverseDialog
 from .export_coordinator import ExportCoordinator
 from .export_dialog import ExportSummaryDialog
 from .export_profiles import ExportProfiles
@@ -1377,6 +1379,99 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Tramo quitado de todas las pistas. Ctrl+Z deshace el corte.", 4500)
         dialog.deleteLater()
 
+    def freeze_clip(self, index=None):
+        if self.jobs.cancel is not None or self.tools is None or not self.inspector.clips:
+            return
+        index = self.inspector.clip_index if index is None else index
+        if not 0 <= index < len(self.inspector.clips):
+            return
+        clip = self.inspector.clips[index]
+        if clip.media.still:
+            return
+        self.preview.player.pause()
+        dialog = FreezeDialog(self, self.snapshot_edit(), index, self.timeline.time)
+        accepted = dialog.exec()
+        moment, duration = dialog.values() if accepted else (0, 0)
+        dialog.deleteLater()
+        if not accepted:
+            return
+        tools, media = self.tools, clip.media
+        self.run_job("Extrayendo fotograma…",
+                     lambda cancel, progress: freeze_frame(tools, media, moment, cancel, progress=progress),
+                     lambda still: self._insert_freeze(index, clip, still, duration))
+
+    def _insert_freeze(self, index, original_clip, still, duration):
+        clips = self.inspector.clips
+        if not 0 <= index < len(clips) or clips[index] != original_clip:
+            return
+        base = clips[index]
+        frozen = VideoClip(still, 0, duration, volume=base.volume, look=base.look, transition=base.transition,
+                           group_id=base.group_id, transform=base.transform)
+        updated = (*clips[:index], replace(base, transition=None), frozen, *clips[index + 1:])
+        try:
+            self.snapshot_edit().with_clips(updated).validate()
+        except MediaError as error:
+            self.statusBar().showMessage(str(error), 5500)
+            return
+        if not self.inspector.valid_clips(updated):
+            return
+        self.project_menu.record_history()
+        self._add_media(([still], []), assign_primary=False)
+        self._name_library_media(still, f"Congelado · {base.media.path.stem}")
+        self._set_track(updated, index + 1)
+        self.statusBar().showMessage("Fotograma congelado insertado. Cambia su duración en Lienzo. "
+                                     "Ctrl+Z para deshacer.", 5000)
+
+    def reverse_clip(self, index=None):
+        if self.jobs.cancel is not None or self.tools is None or not self.inspector.clips:
+            return
+        index = self.inspector.clip_index if index is None else index
+        if not 0 <= index < len(self.inspector.clips):
+            return
+        clip = self.inspector.clips[index]
+        if clip.media.still:
+            return
+        self.preview.player.pause()
+        dialog = ReverseDialog(self, clip)
+        accepted = dialog.exec()
+        reverse_audio = dialog.reverse_audio if accepted else False
+        dialog.deleteLater()
+        if not accepted:
+            return
+        tools, media, start, end = self.tools, clip.media, clip.start, clip.end
+        self.run_job("Invirtiendo clip…",
+                     lambda cancel, progress: reverse_media(tools, media, start, end, cancel,
+                                                            reverse_audio=reverse_audio, progress=progress),
+                     lambda derived: self._replace_reversed(index, clip, derived))
+
+    def _replace_reversed(self, index, original_clip, derived):
+        clips = self.inspector.clips
+        if not 0 <= index < len(clips) or clips[index] != original_clip:
+            return
+        base = clips[index]
+        end = min(base.source_duration, derived.duration)
+        reversed_clip = replace(base, media=derived, start=0, end=end)
+        updated = (*clips[:index], reversed_clip, *clips[index + 1:])
+        try:
+            self.snapshot_edit().with_clips(updated).validate()
+        except MediaError as error:
+            self.statusBar().showMessage(str(error), 5500)
+            return
+        if not self.inspector.valid_clips(updated):
+            return
+        self.project_menu.record_history()
+        self._add_media(([derived], []), assign_primary=False)
+        self._name_library_media(derived, f"{base.media.path.stem} · invertido")
+        self._set_track(updated, index)
+        self.statusBar().showMessage("Clip invertido y guardado como derivado. Ctrl+Z para deshacer.", 5000)
+
+    def _name_library_media(self, media, label):
+        for entry in self.library.entries():
+            if entry.data(Qt.ItemDataRole.UserRole).path == media.path:
+                self.library.set_media_name(entry, label)
+                break
+        self._filter_media()
+
     def trim_edge(self, track, index, from_left, position):
         if self.jobs.cancel is not None or not self.inspector.clips:
             return
@@ -1940,7 +2035,12 @@ class MainWindow(QMainWindow):
                     fit = menu.addAction("Ajustar al audio", self.fit_photo_to_audio)
                     fit.setEnabled(self.inspector.fit_audio.isEnabled())
             menu.addAction("Imagen y transición…", self.edit_clip)
-            self._background_actions(menu, self.inspector.clips[index].media)
+            clip = self.inspector.clips[index]
+            freeze = menu.addAction("Congelar fotograma…", lambda: self.freeze_clip(index))
+            freeze.setEnabled(self.tools is not None and not clip.media.still)
+            reverse = menu.addAction("Invertir clip…", lambda: self.reverse_clip(index))
+            reverse.setEnabled(self.tools is not None and not clip.media.still)
+            self._background_actions(menu, clip.media)
         elif track == "overlay":
             menu.addAction("Editar sobre el video", lambda: self.toggle_layer_canvas(True))
             menu.addAction("Duplicar capa", self.duplicate_selected)
