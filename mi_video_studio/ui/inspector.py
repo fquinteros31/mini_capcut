@@ -1,6 +1,6 @@
 from dataclasses import replace
 
-from PySide6.QtCore import QSignalBlocker, Qt, Signal
+from PySide6.QtCore import QEvent, QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox,
                                QFormLayout, QHBoxLayout, QLabel, QLayout, QPushButton, QScrollArea,
@@ -393,6 +393,27 @@ class Inspector(QTabWidget):
         scroll.verticalScrollBar().setAccessibleName(f"Desplazar panel {name}")
         scroll.setWidget(panel)
         self.addTab(scroll, name)
+        self._fit_scroll_controls()
+
+    def _fit_scroll_controls(self):
+        for index in range(self.count()):
+            scroll = self.widget(index)
+            if not isinstance(scroll, QScrollArea) or scroll.widget() is None:
+                continue
+            for widget in scroll.widget().findChildren(QWidget):
+                if isinstance(widget, (QAbstractButton, QAbstractSpinBox, QComboBox)):
+                    hint = max(widget.sizeHint().height(), widget.minimumSizeHint().height())
+                    if widget.minimumHeight() != hint:
+                        widget.setMinimumHeight(hint)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._fit_scroll_controls()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.StyleChange, QEvent.Type.FontChange, QEvent.Type.Polish):
+            self._fit_scroll_controls()
 
     def valid_clips(self, clips):
         return self._valid(self.snapshot((), clips=clips))
@@ -495,6 +516,8 @@ class Inspector(QTabWidget):
             self.loop_cycle.setRange(0.001, max(0.001, available))
             self.loop_cycle.setValue(layer.loop.seconds if enabled else min(available, layer.duration))
         self.loop_options.setVisible(enabled)
+        if enabled:
+            self._fit_scroll_controls()
 
     def _update_loop(self, *, enabled=True, source_start=None, cycle=None):
         if not self.layers:
@@ -521,6 +544,8 @@ class Inspector(QTabWidget):
             with QSignalBlocker(widget):
                 widget.setValue(value)
         self.animation_options.setVisible(enabled)
+        if enabled:
+            self._fit_scroll_controls()
 
     def _toggle_animation(self, enabled):
         if not self.layers or not self.clips:
@@ -552,6 +577,8 @@ class Inspector(QTabWidget):
             widget.setEnabled(layer.chroma)
         self.chroma_reset.setEnabled(layer.chroma and layer.chroma_settings is not None)
         self.chroma_options.setVisible(layer.chroma)
+        if layer.chroma:
+            self._fit_scroll_controls()
 
     def _choose_chroma_color(self):
         color = QColorDialog.getColor(QColor(self.chroma_color.text()), self, "Elegir color de chroma")
