@@ -6388,3 +6388,49 @@ class InterfaceTests(unittest.TestCase):
             finally:
                 discard_and_close(window)
                 app.processEvents()
+
+    def test_clip_effects_transition_and_layer_animation_controls(self):
+        from PySide6.QtWidgets import QApplication
+
+        from mi_video_studio.media import Media
+        from mi_video_studio.overlay_geometry import OverlayAnimation
+        from mi_video_studio.render import Edit, Overlay
+        from mi_video_studio.sequence import ClipLook, VideoClip
+        from mi_video_studio.ui.clip_dialog import ClipDialog
+        from mi_video_studio.ui.inspector import Inspector
+
+        app = QApplication.instance() or QApplication([])
+        video = Media(Path("video.mp4"), 4, 160, 90, 30, True)
+        clip = VideoClip(video, 0, 2, look=ClipLook(effect="blur", effect_intensity=70))
+        edit = Edit.from_clips((clip,))
+        dialog = ClipDialog(None, edit, 0, None, 0)
+        self.assertGreaterEqual(dialog.transition.findData("slideleft"), 0)
+        self.assertEqual(dialog.transition.itemText(dialog.transition.findData("slideleft")),
+                         "Deslizar a la izquierda")
+        self.assertEqual(dialog.effect.currentData(), "blur")
+        self.assertEqual(dialog.effect_intensity.value(), 70)
+        self.assertTrue(dialog.effect_intensity.isEnabled())
+        dialog._reset()
+        self.assertEqual(dialog._draft().look, ClipLook())
+        self.assertFalse(dialog.effect_intensity.isEnabled())
+        dialog.deleteLater()
+
+        changes = []
+        inspector = Inspector(lambda: changes.append("change"), lambda: None, lambda: None,
+                              lambda *_: None, lambda *_: None)
+        still = Media(Path("capa.png"), 0, 40, 40, 0, False, still=True)
+        editor = Edit(video, 0, 2, overlay=Overlay(still, 0, 1))
+        inspector.set_clips(editor.clips)
+        inspector.set_layers(editor.overlays)
+        inspector.set_audio_tracks(())
+        inspector.layer_animation.setChecked(True)
+        self.assertIsInstance(inspector.layers[0].animation, OverlayAnimation)
+        self.assertFalse(inspector.animation_options.isHidden())
+        self.assertTrue(changes)
+        inspector.animate_x.setValue(80)
+        self.assertEqual(inspector.layers[0].animation.x, 80)
+        inspector.layer_animation.setChecked(False)
+        self.assertIsNone(inspector.layers[0].animation)
+        self.assertTrue(inspector.animation_options.isHidden())
+        inspector.deleteLater()
+        app.processEvents()

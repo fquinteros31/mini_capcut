@@ -15,8 +15,8 @@ from .composition import RETIMED_PREROLL_SECONDS, graph_option, primary_tracks
 from .edit_settings import ASPECTS, DEFAULT_CANVAS_BACKGROUND, EXPORT_EDGES, EXPORT_FRAME_RATES, PREVIEW_EDGE, H264Encoder
 from .media import (Cancelled, Media, MediaError, capture, error_message, log_tail, popen, progress_updates,
                     protect_sources, publish_output, validate_mp4_name, windows_command_units)
-from .overlay_geometry import (MAX_TIMELINE_TIME, OverlayLoop, cycle_frame_offset, cycle_frames, cycle_phase,
-                               overlay_box, overlay_span)
+from .overlay_geometry import (MAX_TIMELINE_TIME, OverlayAnimation, OverlayLoop, cycle_frame_offset, cycle_frames,
+                               cycle_phase, motion_state, overlay_box, overlay_span)
 from .sequence import ClipLook, ClipSpan, ClipTransform, Transition, VideoClip, clip_at, montage
 from .subtitles import MAX_CAPTION_HEIGHT, STYLES, CaptionStyle, Cue, caption_intervals, write_ass
 from .titles import Title
@@ -94,6 +94,7 @@ class Overlay:
     group_id: int = 0
     chroma_settings: ChromaSettings | None = None
     loop: OverlayLoop | None = None
+    animation: OverlayAnimation | None = None
 
 
 @dataclass(frozen=True)
@@ -206,6 +207,11 @@ class Edit:
                 raise MediaError(f"Revisa los ajustes de chroma de la capa {index}.")
             if layer.loop is not None and not isinstance(layer.loop, OverlayLoop):
                 raise MediaError(f"Revisa el ciclo de la capa {index}.")
+            if layer.animation is not None:
+                if not isinstance(layer.animation, OverlayAnimation):
+                    raise MediaError(f"Revisa la animación de la capa {index}.")
+                if layer.loop is not None:
+                    raise MediaError(f"La capa {index} no puede combinar animación y repetición.")
             if check_media and (not layer.media.has_video or (layer.source_start != 0 if layer.media.still
                                 else layer.source_start >= layer.media.duration)):
                 raise InvalidSource(layer.media.path, f"Capa {index}. El medio debe contener imagen y cubrir el inicio utilizado.")
@@ -284,7 +290,7 @@ def _prepare_overlay_cycles(tools, layers, window, fps, work, cancel, dimensions
     return prepared
 
 
-def _layer_input(args, layer, *, seek, cycle=None, fps=None, offset=0, span=0):
+def _layer_input(args, layer, *, seek, cycle=None, fps=None, offset=0, span=0, loop_still=False):
     args.extend(["-protocol_whitelist", "file,pipe"])
     if cycle is not None:
         period = cycle_frames(layer.loop, fps) / fps
@@ -293,15 +299,67 @@ def _layer_input(args, layer, *, seek, cycle=None, fps=None, offset=0, span=0):
         args.extend(["-stream_loop", str(repeats), "-threads", "2", "-i", cycle])
         return
     args.extend([*layer.media.alpha_decoder(), "-threads", "2"])
-    if seek > 0:
+    if loop_still:
+        args.extend(["-loop", "1", "-framerate", str(fps), "-t", f"{max(span, 1 / fps):.6f}"])
+    elif seek > 0:
         args.extend(["-ss", f"{seek:.6f}"])
     args.extend(["-i", layer.media.path])
 
 
+def _motion_progress(duration, shift, variable):
+    seconds = max(float(duration), 1e-6)
+    clock = variable if abs(shift) < 1e-12 else f"({variable}{shift:+.6f})"
+    return f"clip(({clock})/{seconds:.6f},0,1)"
+
+
+def _interpolation(start, end, progress):
+    if start == end:
+        return str(start)
+    return f"({start}+({end}-{start})*({progress}))"
+
+
+def _box_expressions(scale_expression, dimensions, media):
+    width, height = dimensions
+    bound_w = f"max(2,2*round({width}*({scale_expression})/200))"
+    bound_h = f"max(2,2*round({height}*({scale_expression})/200))"
+    ratio = f"min(({bound_w})/{media.width},({bound_h})/{media.height})"
+    w = f"min(({bound_w}),max(2,2*round({media.width}*({ratio})/2)))"
+    h = f"min(({bound_h}),max(2,2*round({media.height}*({ratio})/2)))"
+    return w, h
+
+
 def _visual_layer(args, filters, video, index, layer, dimensions, *, start, span, seek=0,
-                  cycle=None, fps=None, offset=0, cycle_frame=None):
-    _layer_input(args, layer, seek=seek, cycle=cycle, fps=fps, offset=offset, span=span)
-    x, y, width, height = overlay_box(layer, dimensions)
+                  cycle=None, fps=None, offset=0, cycle_frame=None, animation_time=None):
+    animated = layer.animation is not None and animation_time is None
+    state = motion_state(layer, animation_time) if layer.animation is not None and animation_time is not None else None
+    _layer_input(args, layer, seek=seek, cycle=cycle, fps=fps, offset=offset, span=span,
+                 loop_still=animated and layer.media.still and cycle is None and cycle_frame is None)
+    x, y, width, height = overlay_box(layer, dimensions,
+                                     elapsed=animation_time if layer.animation is not None else None)
+    width_expression = height_expression = None
+    progress_input = progress_main = None
+    opacity_animated = animated and layer.animation.opacity != layer.opacity
+    if animated:
+        target = layer.animation
+        progress_input = _motion_progress(layer.duration, offset, "t")
+        progress_main = _motion_progress(layer.duration, offset - start, "t")
+        scale_filter = _interpolation(layer.scale, target.scale, progress_input)
+        scale_overlay = _interpolation(layer.scale, target.scale, progress_main)
+        prefix = f"[{index}:{layer.media.video_index}]"
+        if opacity_animated:
+            progress_opacity = _motion_progress(layer.duration, offset, "T")
+            opacity_expression = _interpolation(layer.opacity, target.opacity, progress_opacity)
+            prefix += (f"format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':"
+                       f"a='alpha(X,Y)*({opacity_expression})/100',format=yuva420p,")
+        if target.scale != layer.scale:
+            filter_w, filter_h = _box_expressions(scale_filter, dimensions, layer.media)
+            width_expression, height_expression = _box_expressions(scale_overlay, dimensions, layer.media)
+            prefix += (f"scale=w='{filter_w}':h='{filter_h}':eval=frame,"
+                       "setsar=1,format=yuva420p")
+        else:
+            prefix += f"scale={width}:{height},setsar=1,format=yuva420p"
+    else:
+        prefix = f"[{index}:{layer.media.video_index}]scale={width}:{height},setsar=1,format=yuva420p"
     if cycle is not None:
         skip = _cycle_video_offset(layer, fps, offset)
         chain = f"[{index}:v:0]trim=start_frame={skip},setpts=PTS-STARTPTS,format=yuva420p"
@@ -310,7 +368,7 @@ def _visual_layer(args, filters, video, index, layer, dimensions, *, start, span
         chain = (f"[{index}:{layer.media.video_index}]{normalization},"
                  f"trim=start_frame={cycle_frame}:end_frame={cycle_frame + 1},setpts=PTS-STARTPTS")
     else:
-        chain = f"[{index}:{layer.media.video_index}]scale={width}:{height},setsar=1,format=yuva420p"
+        chain = prefix
     if layer.chroma:
         settings = layer.chroma_settings or DEFAULT_CHROMA
         effect = f"chromakey=0x{settings.color[1:]}:{settings.similarity / 100}:{settings.blend / 100}"
@@ -325,12 +383,24 @@ def _visual_layer(args, filters, video, index, layer, dimensions, *, start, span
             chain = f"[key_color{index}][combined_alpha{index}]alphamerge=shortest=1,format=yuva420p"
         else:
             chain += f",{effect}"
-    if layer.opacity != 100:
-        chain += f",format=rgba,colorchannelmixer=aa={layer.opacity / 100},format=yuva420p"
+    opacity = state.opacity if state is not None else layer.opacity
+    if not opacity_animated and opacity != 100:
+        chain += f",format=rgba,colorchannelmixer=aa={opacity / 100},format=yuva420p"
     filters.append(f"{chain},"
                    f"trim=duration={span:.6f},settb=AVTB,setpts=PTS-STARTPTS+{start:.6f}/TB[layer_{index}]")
+    hit_x = hit_y = None
+    if animated:
+        x_value = _interpolation(layer.x, layer.animation.x, progress_main)
+        y_value = _interpolation(layer.y, layer.animation.y, progress_main)
+        if target.scale != layer.scale:
+            hit_x = f"2*round(({dimensions[0]}-({width_expression}))*({x_value})/200)"
+            hit_y = f"2*round(({dimensions[1]}-({height_expression}))*({y_value})/200)"
+        else:
+            hit_x = f"2*round(({dimensions[0]}-{width})*({x_value})/200)"
+            hit_y = f"2*round(({dimensions[1]}-{height})*({y_value})/200)"
     output = f"stack_{index}"
-    filters.append(f"[{video}][layer_{index}]overlay=x={x}:y={y}:"
+    location = f"x='{hit_x}':y='{hit_y}'" if animated else f"x={x}:y={y}"
+    filters.append(f"[{video}][layer_{index}]overlay={location}:"
                    f"enable='gte(t,{start:.6f})*lt(t,{start + span:.6f})'[{output}]")
     return output
 
@@ -646,7 +716,8 @@ def render_frame(tools, edit, position, cancel, *, separate_text=False, editable
         seek = (layer.source_start if cycle_frame is not None else
                 0 if layer.media.still else min(layer.source_start + elapsed, last))
         video = _visual_layer(args, filters, video, index, layer, dimensions, start=0, span=0.25, seek=seek,
-                              fps=edit.fps, cycle_frame=cycle_frame)
+                              fps=edit.fps, cycle_frame=cycle_frame,
+                              animation_time=elapsed if layer.animation is not None else None)
     with TemporaryDirectory(prefix="mvs-frame-") as directory:
         work = Path(directory)
         # AVTB usa microsegundos. El margen evita truncar el primer milisegundo de un subtítulo.

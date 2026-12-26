@@ -12,7 +12,7 @@ from .audio_tracks import AudioPart, audio_items
 from .edit_settings import DEFAULT_CANVAS_BACKGROUND
 from .groups import clean_groups, groups
 from .media import Cancelled, Media, MediaError, protect_sources, publish_output
-from .overlay_geometry import OverlayLoop
+from .overlay_geometry import OverlayAnimation, OverlayLoop
 from .render import AudioClip, ChromaSettings, Edit, InvalidSource, Overlay
 from .sequence import CLIP_FRAMING_DEFAULTS, CLIP_PLACEMENT_DEFAULTS, ClipLook, ClipTransform, Transition, VideoClip
 from .subtitles import (CAPTION_BOUNCE_DEFAULTS, CAPTION_FADE_DEFAULTS, CAPTION_LAYOUT_DEFAULTS, CAPTION_SLIDE_DEFAULTS,
@@ -20,7 +20,7 @@ from .subtitles import (CAPTION_BOUNCE_DEFAULTS, CAPTION_FADE_DEFAULTS, CAPTION_
 from .titles import DEFAULT_TITLE_DESIGN, Title
 
 FORMAT = "mi-video-studio"
-VERSION = 27
+VERSION = 30
 SUFFIX = ".mvs"
 MAX_MARKER_LABEL = 60
 FADE_PHASE_FIELDS = ("fade_in_phase", "fade_out_phase")
@@ -89,7 +89,13 @@ def save_project(path, project, *, overwrite=False, copied_paths=None, recovery_
         edit.validate(project=True)
     custom_style = edit.style.to_record() if edit and isinstance(edit.style, CaptionStyle) else None
     version = 1
-    if edit and any(clip.speed != 1 for clip in edit.clips):
+    if edit and any(layer.animation is not None for layer in edit.overlays):
+        version = 30
+    elif edit and any(clip.look.effect for clip in edit.clips):
+        version = 29
+    elif edit and any(clip.transition is not None and clip.transition.kind == "slideleft" for clip in edit.clips):
+        version = 28
+    elif edit and any(clip.speed != 1 for clip in edit.clips):
         version = 27
     elif edit and (edit.canvas_background != DEFAULT_CANVAS_BACKGROUND or any(c.transform.has_placement for c in edit.clips)):
         version = 26
@@ -221,7 +227,11 @@ def _save_clip_adjustments(clip):
     if clip.group_id:
         fields["group_id"] = clip.group_id
     if clip.look != ClipLook():
-        fields["look"] = asdict(clip.look)
+        look = asdict(clip.look)
+        if not clip.look.effect:
+            look.pop("effect", None)
+            look.pop("effect_intensity", None)
+        fields["look"] = look
     if clip.transform != ClipTransform():
         transform = asdict(clip.transform)
         for key, default in (CLIP_FRAMING_DEFAULTS | CLIP_PLACEMENT_DEFAULTS).items():
@@ -237,6 +247,8 @@ def _load_clip_adjustments(record, version):
     transition = record.get("transition")
     if transition is not None:
         _numeric_fields(transition, "seconds")
+        if version < 28 and transition.get("kind") == "slideleft":
+            raise ValueError("La transición Deslizar requiere la versión 28 del proyecto.")
     if version < 27 and "speed" in record:
         raise ValueError("La velocidad de los clips requiere la versión 27 del proyecto.")
     if version < 24 and "transform" in record:
@@ -246,7 +258,10 @@ def _load_clip_adjustments(record, version):
         raise ValueError("La escala, la posición y la opacidad de clips requieren la versión 26 del proyecto.")
     if version < 25 and isinstance(transform, dict) and CLIP_FRAMING_DEFAULTS.keys() & transform.keys():
         raise ValueError("El recorte y el ajuste al lienzo requieren la versión 25 del proyecto.")
-    return {"look": ClipLook(**record.get("look", {})),
+    look = record.get("look", {})
+    if version < 29 and isinstance(look, dict) and ("effect" in look or "effect_intensity" in look):
+        raise ValueError("Los efectos de clip requieren la versión 29 del proyecto.")
+    return {"look": ClipLook(**look),
             "transform": ClipTransform(**transform),
             "transition": Transition(**transition) if transition is not None else None}
 
@@ -262,6 +277,8 @@ def _save_layer(layer, indices):
         del value["chroma_settings"]
     if layer.loop is None:
         del value["loop"]
+    if layer.animation is None:
+        del value["animation"]
     return value
 
 
@@ -462,6 +479,10 @@ def _decode_edit(data, media, version):
             if version < 15:
                 raise ValueError("Los ciclos de capa requieren la versión 15 del proyecto.")
             value = value | {"loop": OverlayLoop(**value["loop"])}
+        if "animation" in value:
+            if version < 30:
+                raise ValueError("La animación de capas requiere la versión 30 del proyecto.")
+            value = value | {"animation": OverlayAnimation(**value["animation"])}
         if "chroma_settings" in value:
             if version < 14:
                 raise ValueError("Los ajustes de chroma requieren la versión 14 del proyecto.")

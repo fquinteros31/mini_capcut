@@ -12,6 +12,17 @@ ROTATION_FILTERS = {0: "", 90: "transpose=clock,", 180: "hflip,vflip,", 270: "tr
 RETIMED_PREROLL_SECONDS = 0.25
 
 
+def _effect_filter(look):
+    intensity = look.effect_intensity / 100
+    if not look.effect or intensity <= 0:
+        return ""
+    if look.effect == "blur":
+        return f"gblur=sigma={max(0.01, intensity * 12):.3f},"
+    if look.effect == "vignette":
+        return f"vignette=angle={0.1 + intensity * 1.2:.3f},"
+    return ""
+
+
 def _crop_filter(transform):
     left, top, right, bottom = transform.crop_margins
     x, y = f"floor(iw*{left}/100)", f"floor(ih*{top}/100)"
@@ -49,7 +60,8 @@ def _video_segment(filters, clip, index, frames, fps, dimensions, background, pi
         orientation += "vflip,"
     look = clip.look
     color = (f"eq=brightness={look.brightness / 100}:contrast={look.contrast / 100}:saturation={look.saturation / 100},"
-             if look != ClipLook() else "")
+             if ClipLook(look.brightness, look.contrast, look.saturation) != ClipLook() else "")
+    color += _effect_filter(look)
     rate = f"fps={fps}:eof_action=pass" if clip.media.still else f"fps={fps}"
     timing = "setpts=PTS-STARTPTS"
     if clip.speed != 1:

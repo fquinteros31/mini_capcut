@@ -6,7 +6,7 @@ from math import isfinite
 
 from .audio_tracks import audio_items, audio_track_name, overlaps
 from .media import MediaError
-from .overlay_geometry import cycle_phase, overlay_span
+from .overlay_geometry import cycle_phase, motion_state, overlay_span
 from .sequence import montage
 
 
@@ -100,7 +100,14 @@ def remove_blocks(edit, selection):
 
 
 def _slice_overlay(layer, start, end, origin, *, fps):
-    offset = 0 if layer.media.still else start - layer.start
+    old_start = layer.start
+    offset = 0 if layer.media.still else start - old_start
+    if layer.animation is not None:
+        first = motion_state(layer, start - old_start)
+        last = motion_state(layer, end - old_start)
+        layer = replace(layer, x=round(first.x), y=round(first.y), scale=round(first.scale), opacity=round(first.opacity),
+                        animation=replace(layer.animation, x=round(last.x), y=round(last.y),
+                                          scale=round(last.scale), opacity=round(last.opacity)))
     if layer.loop is not None:
         phase = cycle_phase(layer.loop, fps, offset)
         return replace(layer, start=start - origin, duration=end - start, loop=replace(layer.loop, offset=phase))

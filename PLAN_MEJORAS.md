@@ -4,7 +4,7 @@ Revisión del código fuente local del 14 de diciembre de 2026. El código revis
 
 ## Cómo empezar
 
-**A01–A08, B01–B08, C01–C07, D01–D07 y E01–E03 implementadas. Quedan pendientes la evaluación visual en movimiento de D04 y la validación con voz chilena de D05. Siguiente entrega → E04, más transiciones, efectos y movimiento.**
+**A01–A08, B01–B08, C01–C07, D01–D07 y E01–E04 implementadas. Quedan pendientes la evaluación visual en movimiento de D04 y la validación con voz chilena de D05. Siguiente entrega → E05, extraer y organizar audio.**
 
 **Ajustes solicitados antes de continuar D03.** La biblioteca del proyecto permite quitar un medio en uso con confirmación y Deshacer. Los menús de medios y bloques ofrecen el acceso al recorte de personas y al chroma verde. El menú de la fila de una capa permite quitar esa capa. Una superposición añadida al final se coloca antes para que quede visible. El monitor refresca el montaje al salir del lienzo y al mover el cabezal. La línea de tiempo tiene reproducción y pausa de la edición. El atajo Esc actúa también con la ventana de video en pantalla completa. Estos ajustes amplían C02, C03 y C04 y aprovechan el chroma de D03. D04 conserva las mejoras de calidad del recorte.
 
@@ -377,9 +377,15 @@ La composición ajusta los tiempos de video antes de fijar los FPS y remuestrea 
 
 Se verificaron cinco pruebas nuevas de derivados, ocho de secuencia, 25 de proyectos, tres de secuencia PNG y una de interfaz con Qt sin pantalla y FFmpeg local: tres colores con tonos distintos en fragmentos de medio segundo, extremos coincidentes, continuidad de 30 fotogramas por color, inversión de audio, silencio, tramo parcial, cancelación sin publicar derivados, reapertura sin caché, Deshacer y Rehacer. Queda pendiente la regresión completa, probar videos largos reales, tasa variable, transparencia al invertir y revisar los controles en una ventana física.
 
-### [ ] E04 · Más transiciones, efectos y movimiento
+### [x] E04 · Más transiciones, efectos y movimiento
 
-Agregar primero una transición compatible y probada a `sequence.TRANSITIONS` y `ui/clip_dialog.py`. Reutilizar límites de solape, `xfade` y `acrossfade`. Después añadir efectos por clip con intensidad y Restablecer en `ClipLook`, compartidos con `render_frame`. Para animación de capas empezar por dos puntos de posición, escala u opacidad con interpolación lineal. Resolver tiempos locales en una función pura y generar expresiones equivalentes para FFmpeg. Definir recorte de curvas mediante inserción del valor interpolado en cada borde. Comparar inicio, centro, fin, cruce y tramo desplazado con el MP4. Conservar imágenes idénticas con animación desactivada.
+**Implementada y verificada el 26 de diciembre de 2026.** Se añadió la transición **Deslizar a la izquierda** (`slideleft`) a `sequence.TRANSITIONS`; el diálogo de clip la ofrece automáticamente y comparte los límites de solape, `xfade` y el cruce de audio. Los proyectos que la usan guardan en versión `28` y las versiones anteriores la rechazan con un mensaje claro.
+
+**Efectos por clip.** `ClipLook` admite `blur` (Desenfoque) y `vignette` (Viñeta) con intensidad de 0 a 100 y **Restablecer imagen** recupera el efecto predeterminado. La composición compartida por el monitor, los tramos y el MP4 aplica el filtro, y los proyectos con efectos usan la versión `29` omitiendo los campos cuando no hay efecto.
+
+**Animación de capas.** `OverlayAnimation` define un segundo punto de posición horizontal y vertical, tamaño y opacidad; `motion_state` interpola linealmente durante la duración de la capa en una función pura. El inspector permite activar o quitar la animación y editar el segundo punto. Al recortar la capa se insertan los valores interpolados en ambos bordes. El render genera expresiones equivalentes para `scale`, `overlay` y `geq` que conservan la fase en tramos desplazados y se rechaza combinarla con **Repetir capa**. Los proyectos con animación usan la versión `30`; las versiones anteriores la rechazan.
+
+Pasaron 94 pruebas dirigidas: cinco nuevas de efectos y movimiento más 25 de proyectos, 11 de recorte, ocho de secuencia, cinco de derivados, 38 de exportación y dos casos de interfaz con Qt sin pantalla y FFmpeg local. Se compararon inicio, centro, final, cruce de transición y tramo desplazado con el MP4; las imágenes sin animación conservaron la geometría idéntica. Queda pendiente la regresión completa, probar animación con capas de video, transparencia o chroma combinados, y revisar los controles en una ventana física.
 
 ### [ ] E05 · Extraer y organizar audio
 

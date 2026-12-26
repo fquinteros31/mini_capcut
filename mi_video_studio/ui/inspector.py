@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QCheckBox, QCo
 from ..media import MediaError
 from ..edit_settings import (ASPECTS, DEFAULT_CANVAS_BACKGROUND, EXPORT_EDGES, EXPORT_ENCODERS, EXPORT_FRAME_RATES,
                              PREVIEW_EDGE, H264Encoder)
-from ..overlay_geometry import OverlayLoop
+from ..overlay_geometry import OverlayAnimation, OverlayLoop
 from ..render import DEFAULT_CHROMA, Edit
 from ..sequence import VideoClip
 from ..subtitles import STYLES
@@ -119,6 +119,28 @@ class Inspector(QTabWidget):
         self.loop_cycle.setKeyboardTracking(False)
         self.loop_origin.valueChanged.connect(lambda value: self._update_loop(source_start=value))
         self.loop_cycle.valueChanged.connect(lambda value: self._update_loop(cycle=value))
+        self.layer_animation = QCheckBox("Animar capa")
+        self.layer_animation.setToolTip("Interpola posición, tamaño y opacidad desde los valores actuales hasta el "
+                                        "segundo punto durante la duración de la capa.")
+        self.layer_animation.toggled.connect(self._toggle_animation)
+        self.animate_x = percent(50)
+        self.animate_y = percent(50)
+        self.animate_scale = percent(32, minimum=5)
+        self.animate_opacity = percent(100)
+        animation_form = QFormLayout()
+        for name, widget, label in (("x", self.animate_x, "Posición horizontal final"),
+                                    ("y", self.animate_y, "Posición vertical final"),
+                                    ("scale", self.animate_scale, "Tamaño final"),
+                                    ("opacity", self.animate_opacity, "Opacidad final")):
+            widget.setKeyboardTracking(False)
+            widget.setAccessibleName(label)
+            widget.valueChanged.connect(lambda value, key=name: self._update_animation(key, value))
+            animation_form.addRow(label, widget)
+        self.animation_options = QWidget()
+        self.animation_options.setLayout(animation_form)
+        animation_form.setContentsMargins(0, 0, 0, 0)
+        animation_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        self.animation_options.hide()
         self.chroma = QCheckBox("Aplicar chroma")
         self.chroma_color = QPushButton()
         self.chroma_color.setAccessibleName("Elegir color de chroma")
@@ -146,6 +168,8 @@ class Inspector(QTabWidget):
         loop_form.addRow("Duración del ciclo", self.loop_cycle)
         self.loop_options.hide()
         form.addRow(self.loop_options)
+        form.addRow(self.layer_animation)
+        form.addRow(self.animation_options)
         form.addRow(self.chroma)
         self.chroma_options = QWidget()
         chroma_form = QFormLayout(self.chroma_options)
@@ -393,6 +417,7 @@ class Inspector(QTabWidget):
         self.lower_layer.setEnabled(index > 0)
         self.raise_layer.setEnabled(index + 1 < len(self.layers))
         self._show_loop_settings(layer)
+        self._show_animation_settings(layer)
         self._show_chroma_settings(layer)
 
     def _show_loop_settings(self, layer):
@@ -420,6 +445,38 @@ class Inspector(QTabWidget):
             seconds = min(available, current if cycle is None else cycle)
             if seconds > 0:
                 self._commit_layer(replace(layer, source_start=start, loop=OverlayLoop(seconds)))
+
+    def _show_animation_settings(self, layer):
+        enabled = layer.animation is not None
+        target = layer.animation or OverlayAnimation(layer.x, layer.y, layer.scale, layer.opacity)
+        with QSignalBlocker(self.layer_animation):
+            self.layer_animation.setChecked(enabled)
+        self.layer_animation.setEnabled(layer.loop is None)
+        for widget, value in ((self.animate_x, target.x), (self.animate_y, target.y),
+                              (self.animate_scale, target.scale), (self.animate_opacity, target.opacity)):
+            with QSignalBlocker(widget):
+                widget.setValue(value)
+        self.animation_options.setVisible(enabled)
+
+    def _toggle_animation(self, enabled):
+        if not self.layers or not self.clips:
+            return
+        layer = self.layers[self.layer_index]
+        if enabled:
+            if layer.animation is None:
+                self._commit_layer(replace(layer, animation=OverlayAnimation(layer.x, layer.y, layer.scale, layer.opacity)))
+        elif layer.animation is not None:
+            self._commit_layer(replace(layer, animation=None))
+        if self.layers:
+            self._show_animation_settings(self.layers[self.layer_index])
+
+    def _update_animation(self, name, value):
+        if not self.layers or not self.clips:
+            return
+        layer = self.layers[self.layer_index]
+        if layer.animation is None:
+            return
+        self._commit_layer(replace(layer, animation=replace(layer.animation, **{name: value})))
 
     def _show_chroma_settings(self, layer):
         settings = layer.chroma_settings or DEFAULT_CHROMA
@@ -464,6 +521,8 @@ class Inspector(QTabWidget):
                 self._show_chroma_settings(layer)
             if (layer.loop, layer.source_start) != (previous.loop, previous.source_start):
                 self._show_loop_settings(layer)
+            if layer.animation != previous.animation:
+                self._show_animation_settings(layer)
             self.accepted_change.emit()
         else:
             self.select_layer(index)

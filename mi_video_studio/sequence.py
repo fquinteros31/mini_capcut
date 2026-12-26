@@ -6,13 +6,14 @@ from dataclasses import dataclass, replace
 from .media import Media, MediaError
 
 TRANSITIONS = {"fade": "Disolver", "fadeblack": "Fundido a negro", "wipeleft": "Barrido a la izquierda",
-               "wiperight": "Barrido a la derecha"}
+               "wiperight": "Barrido a la derecha", "slideleft": "Deslizar a la izquierda"}
 CLIP_FIT_MODES = {"fit": "Ajustar", "fill": "Rellenar"}
 CLIP_FRAMING_DEFAULTS = {"crop_left": 0, "crop_top": 0, "crop_right": 0, "crop_bottom": 0, "fit_mode": "fit"}
 CLIP_PLACEMENT_DEFAULTS = {"scale": 100, "offset_x": 0, "offset_y": 0, "opacity": 100}
 MIN_CLIP_SCALE = 25
 MAX_CLIP_SCALE = 200
 CLIP_SPEEDS = {0.5: "0,5×", 1.0: "1×", 2.0: "2×"}
+CLIP_EFFECTS = {"": "Sin efecto", "blur": "Desenfoque", "vignette": "Viñeta"}
 
 
 @dataclass(frozen=True)
@@ -20,11 +21,16 @@ class ClipLook:
     brightness: int = 0
     contrast: int = 100
     saturation: int = 100
+    effect: str = ""
+    effect_intensity: int = 50
 
     def __post_init__(self):
-        limits = ((self.brightness, -50, 50), (self.contrast, 25, 200), (self.saturation, 0, 200))
+        limits = ((self.brightness, -50, 50), (self.contrast, 25, 200), (self.saturation, 0, 200),
+                  (self.effect_intensity, 0, 100))
         if not all(type(value) is int and lower <= value <= upper for value, lower, upper in limits):
             raise ValueError("Los ajustes de imagen del clip están fuera de rango.")
+        if not isinstance(self.effect, str) or self.effect not in CLIP_EFFECTS:
+            raise ValueError("El efecto del clip no está disponible.")
 
 
 @dataclass(frozen=True)

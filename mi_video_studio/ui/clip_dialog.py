@@ -6,8 +6,8 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QFormLayout, QGridLayout, QHB
 
 from ..edit_settings import PREVIEW_EDGE
 from ..media import MediaError
-from ..sequence import (CLIP_FIT_MODES, CLIP_SPEEDS, MAX_CLIP_SCALE, MIN_CLIP_SCALE, TRANSITIONS, ClipLook, ClipTransform,
-                        Transition, montage)
+from ..sequence import (CLIP_EFFECTS, CLIP_FIT_MODES, CLIP_SPEEDS, MAX_CLIP_SCALE, MIN_CLIP_SCALE, TRANSITIONS, ClipLook,
+                        ClipTransform, Transition, montage)
 from ..subtitles import format_time
 from .dialogs import apply_buttons
 from .inspector import options, percent, seconds
@@ -31,6 +31,13 @@ class ClipDialog(QDialog):
         self.saturation = percent(self.clip.look.saturation, 0, 200)
         for label, field in (("Brillo", self.brightness), ("Contraste", self.contrast), ("Saturación", self.saturation)):
             form.addRow(label, field)
+        self.effect = options(CLIP_EFFECTS.items())
+        self.effect.setCurrentIndex(self.effect.findData(self.clip.look.effect))
+        self.effect_intensity = percent(self.clip.look.effect_intensity)
+        self.effect_intensity.setEnabled(bool(self.clip.look.effect))
+        form.addRow("Efecto", self.effect)
+        form.addRow("Intensidad del efecto", self.effect_intensity)
+        self.effect.currentIndexChanged.connect(self._effect_changed)
         transform = self.clip.transform
         self.rotation = options([(0, "Orientación original"), (90, "90° a la derecha"), (180, "180°"),
                                  (270, "90° a la izquierda")])
@@ -119,20 +126,28 @@ class ClipDialog(QDialog):
             self.preview.idle.connect(self._preview_idle)
             layout.addWidget(self.preview, 1)
             self.resize(735, self.sizeHint().height())
-            for field in (self.brightness, self.contrast, self.saturation, self.crop_left, self.crop_top,
-                          self.crop_right, self.crop_bottom, self.scale, self.offset_x, self.offset_y,
+            for field in (self.brightness, self.contrast, self.saturation, self.effect_intensity, self.crop_left,
+                          self.crop_top, self.crop_right, self.crop_bottom, self.scale, self.offset_x, self.offset_y,
                           self.opacity, self.duration):
                 field.valueChanged.connect(self._refresh_preview)
-            for field in (self.rotation, self.fit_mode, self.transition, self.speed):
+            for field in (self.rotation, self.fit_mode, self.transition, self.speed, self.effect):
                 field.currentIndexChanged.connect(self._refresh_preview)
             self.flip_horizontal.toggled.connect(self._refresh_preview)
             self.flip_vertical.toggled.connect(self._refresh_preview)
             self._refresh_preview()
 
+    def _effect_changed(self, *_):
+        active = bool(self.effect.currentData())
+        self.effect_intensity.setEnabled(active)
+        if not active and self.effect_intensity.value() != 50:
+            self.effect_intensity.setValue(50)
+
     def _reset(self):
         self.brightness.setValue(0)
         self.contrast.setValue(100)
         self.saturation.setValue(100)
+        self.effect.setCurrentIndex(self.effect.findData(""))
+        self.effect_intensity.setValue(50)
         self.rotation.setCurrentIndex(self.rotation.findData(0))
         self.flip_horizontal.setChecked(False)
         self.flip_vertical.setChecked(False)
@@ -172,7 +187,9 @@ class ClipDialog(QDialog):
             self.actual.clear()
 
     def _draft(self):
-        look = ClipLook(self.brightness.value(), self.contrast.value(), self.saturation.value())
+        effect = self.effect.currentData() or ""
+        look = ClipLook(self.brightness.value(), self.contrast.value(), self.saturation.value(),
+                        effect=effect, effect_intensity=self.effect_intensity.value() if effect else 50)
         transform = ClipTransform(self.rotation.currentData(), self.flip_horizontal.isChecked(),
                                   self.flip_vertical.isChecked(), crop_left=self.crop_left.value(),
                                   crop_top=self.crop_top.value(), crop_right=self.crop_right.value(),
