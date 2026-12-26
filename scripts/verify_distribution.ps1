@@ -124,6 +124,6 @@ if (-not $SkipInstaller) {
         (Get-Content -LiteralPath (Join-Path $installedComponents 'carpeta-de-modelos.txt') -Raw -Encoding UTF8) -ne $models) {
         throw 'La desinstalación cambió la carpeta vinculada del perfil.'
     }
-    Clear-OlderReleaseArtifacts -Dist $dist -Version $ExpectedVersion
 }
 Write-Output "Verificación de distribución: $root"
+Write-Output 'No se modificó dist. Para retirar paquetes anteriores usa scripts/clean_release_artifacts.ps1 con -Apply.'

@@ -32,7 +32,7 @@ if (-not $worker.StartsWith($stageRoot, [StringComparison]::OrdinalIgnoreCase) -
     throw 'El motor de IA debe permanecer dentro del directorio de compilación.'
 }
 Move-Item -LiteralPath $worker -Destination $runtime
-foreach ($file in @('LICENSES.md','CHANGELOG.md','docs\distribucion-windows.md','docs\asistente-local.md')) {
+foreach ($file in @('LICENSES.md','CHANGELOG.md','docs\distribucion-windows.md','docs\asistente-local.md','docs\traslado-actualizacion.md')) {
     Copy-Item -LiteralPath (Join-Path $project $file) -Destination $bundle
 }
 Set-Content -LiteralPath (Join-Path $bundle 'version.txt') -Value $ReleaseName -Encoding ASCII

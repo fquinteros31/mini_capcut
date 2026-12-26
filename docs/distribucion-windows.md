@@ -18,6 +18,19 @@ Pulsa **Usar modelos existentes** en la preparación inicial o en **Componentes 
 
 El editor vincula esa ubicación y usa las revisiones compatibles sin copiarlas. Las descargas nuevas se guardan en la carpeta local de la copia que las solicita. **Desvincular** conserva todos los archivos. Si mueves la carpeta externa o llevas el portable a otro equipo, puedes volver a seleccionarla. Los modelos administrados por Ollama se seleccionan desde **Asistente local**.
 
+## Limpieza de paquetes anteriores
+
+`scripts/verify_distribution.ps1` solo verifica y no modifica `dist`. La retirada de paquetes anteriores es una acción expresa con vista previa:
+
+```powershell
+.\scripts\clean_release_artifacts.ps1 -Version 0.14.0
+.\scripts\clean_release_artifacts.ps1 -Version 0.14.0 -Apply
+```
+
+La vista previa lista solo los archivos que se retirarían. Se conservan la versión actual, las versiones posteriores, los archivos ajenos y el instalador de la versión anterior más cercana para poder probar la actualización; puede indicarse otra con `-KeepInstallerVersion`.
+
+Los generadores de paquetes excluyen datos de usuario, registros, preferencias, proyectos, medios de prueba, pesos de modelos y archivos ocultos de entorno. El ZIP de código fuente usa una lista explícita de archivos raíz y solo incluye código y documentación permitidos.
+
 ## Diagnóstico y verificación pendiente
 
-El instalador local se genera sin firma digital. Usa **Componentes y dependencias** para verificar la codificación con FFmpeg y el motor local de IA. La validación en una máquina limpia debe cubrir instalación por usuario, descarga de componentes, exportación, actualización, desinstalación y una segunda ejecución con la red desconectada.
+El instalador local se genera sin firma digital. Usa **Componentes y dependencias** para verificar la codificación con FFmpeg y el motor local de IA. La validación en una máquina limpia debe cubrir instalación por usuario, descarga de componentes, exportación, actualización, desinstalación y una segunda ejecución con la red desconectada. Las pruebas de política de limpieza y contenido de archivos se hacen con carpetas ficticias; no sustituyen probar instalador y portable reales en un Windows limpio ni justifican generar paquetes sin solicitud expresa.

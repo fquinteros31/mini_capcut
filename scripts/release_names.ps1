@@ -33,7 +33,7 @@ function Get-LatestReleaseVersion([string]$Dist) {
     Sort-ReleaseVersions $versions | Select-Object -First 1
 }
 
-function Clear-OlderReleaseArtifacts([string]$Dist, [string]$Version) {
+function Get-OlderReleaseArtifacts([string]$Dist, [string]$Version, [string]$KeepInstallerVersion = '') {
     Assert-ReleaseVersion $Version
     $directory = Get-Item -LiteralPath $Dist
     if (-not $directory.PSIsContainer -or ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -47,14 +47,28 @@ function Clear-OlderReleaseArtifacts([string]$Dist, [string]$Version) {
             }
         })
     $current = @($artifacts | Where-Object { $_.Release -ceq $Version -and $_.File.Length -gt 0 })
-    if ($current.Count -ne 3) { throw "Faltan paquetes de $Version para completar la limpieza de dist." }
-
+    if ($current.Count -ne 3) { throw "Faltan paquetes de $Version para planificar la limpieza de dist." }
     $versions = @(Sort-ReleaseVersions $artifacts.Release)
-    $older = @($versions | Select-Object -Skip ([array]::IndexOf($versions, $Version) + 1))
-    foreach ($artifact in $artifacts) {
-        if ($artifact.Release -cin $older) {
-            Remove-Item -LiteralPath $artifact.File.FullName -ErrorAction Stop
-            Write-Output "Paquete anterior eliminado: $($artifact.File.Name)"
+    $index = [array]::IndexOf($versions, $Version)
+    if ($index -lt 0) { throw "No se encontró la versión $Version en dist." }
+    $older = @($versions | Select-Object -Skip ($index + 1))
+    if ($KeepInstallerVersion) {
+        Assert-ReleaseVersion $KeepInstallerVersion
+        if ($KeepInstallerVersion -notin $older) {
+            throw "La versión a conservar debe ser anterior a $Version y existir en dist."
         }
+    } else {
+        $kept = @($older | Where-Object {
+            $candidate = $_
+            @($artifacts | Where-Object {
+                $_.Release -ceq $candidate -and $_.File.Extension -ieq '.exe' -and $_.File.Length -gt 0
+            }).Count -gt 0
+        } | Select-Object -First 1)
+        $KeepInstallerVersion = if ($kept.Count -gt 0) { [string]$kept[0] } else { '' }
     }
+    @($artifacts | Where-Object {
+        $artifact = $_
+        ($artifact.Release -cin $older) -and -not (
+            $KeepInstallerVersion -and $artifact.Release -ceq $KeepInstallerVersion -and $artifact.File.Extension -ieq '.exe')
+    } | Sort-Object Release, @{ Expression = { $_.File.Name } })
 }
