@@ -9,4 +9,6 @@
 - Conserva la lógica multimedia independiente de la interfaz. Emplea procesos con listas de argumentos, verifica sus resultados y evita bloquear la interfaz.
 - Comprueba cada función con medios pequeños y originales. Declara qué faltó probar y actualiza `PROJECT_STATE.md` al cerrar la sesión.
 - Durante el desarrollo, prueba desde el código fuente. Genera o actualiza el portable, el instalador, el ZIP de código fuente y los manuales solo cuando el usuario lo pida expresamente.
+- Usa Git para el historial del código. Evita crear copias de archivos fuente o carpetas de respaldo por cada cambio. Conserva las copias de recuperación de los proyectos del editor.
+- Genera solo las muestras necesarias para verificar el cambio y reutilízalas cuando sirvan. Para las pruebas nuevas, usa un directorio temporal por ejecución, conserva únicamente los resultados necesarios para diagnosticar un fallo y retira los temporales de esa ejecución tras verificar sus resultados.
 - No coordines dos agentes de desarrollo simultáneos sobre los mismos archivos.

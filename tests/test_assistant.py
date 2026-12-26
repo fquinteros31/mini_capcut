@@ -12,13 +12,16 @@ from threading import Event, Thread
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from mi_video_studio.assistant_plan import PLAN_SCHEMA, bind_voice_selection, evaluate, model_context, parse_plan
+from mi_video_studio.assistant_plan import (PLAN_SCHEMA, AudioReviewRequired, bind_voice_selection, evaluate,
+                                            model_context, parse_plan)
+from mi_video_studio.audio_tracks import AudioPart
 from mi_video_studio.local_assistant import MODELS, Ollama
-from mi_video_studio.media import Media, MediaError, Tools, capture
+from mi_video_studio.media import Cancelled, Media, MediaError, Tools, capture
 from mi_video_studio.ollama_install import Release, install_release
 from mi_video_studio.overlay_geometry import OverlayLoop, overlay_span
 from mi_video_studio.projects import Project
 from mi_video_studio.render import AudioClip, Edit
+from mi_video_studio.sequence import VideoClip
 from mi_video_studio.subtitles import Cue
 from mi_video_studio.trim import split_audio_at
 
@@ -73,11 +76,61 @@ class AssistantPlanTests(unittest.TestCase):
         result, _ = evaluate(project, parse_plan(response(base | {"volumen": 35})))
         self.assertEqual(result.edit.sound, replace(edit.sound, volume=35))
         for key, field, other in (("entrada", "fade_in", "fade_out"), ("salida", "fade_out", "fade_in")):
-            result, _ = evaluate(project, parse_plan(response(base | {key: 0.5})))
+            result, _ = evaluate(project, parse_plan(response(base | {key: 0.5, "clip": 1})))
             self.assertEqual(getattr(result.edit.sound, field), 0.5)
             self.assertIsNone(getattr(result.edit.sound, f"{field}_phase"))
             self.assertEqual(getattr(result.edit.sound, f"{other}_phase"), getattr(edit.sound, f"{other}_phase"))
             self.assertEqual(result.edit.sound.following_clips, edit.sound.following_clips)
+
+    def test_audio_part_requires_a_target_and_respects_selection_and_lock(self):
+        music = self.project.media[1]
+        track = AudioClip(music, 0, 2, name="Narración", following_clips=(AudioPart(music, 4, 2, fade_out=0.5),))
+        project = replace(self.project, edit=self.project.edit.with_audio_tracks((track,)))
+        step = {"accion": "ajustar_audio", "pista": "musica", "origen": 1, "entrada": 0.5, "volumen": 60}
+        plan = parse_plan(response(step))
+        with self.assertRaisesRegex(AudioReviewRequired, "Narración.*2 segmentos"):
+            evaluate(project, plan)
+        context = model_context(project, None, 4, block=("audio", 1))
+        self.assertEqual(context["pistas_de_audio"][0]["segmentos"][1], {"clip": 2, "inicio": 4, "fin": 6})
+        selection = context["bloque_seleccionado"]
+        result, summary = evaluate(project, plan, selected_audio=(selection["audio"], selection["clip"]))
+        changed = result.edit.sound
+        self.assertEqual(changed.volume, 60)
+        self.assertEqual(changed.clips[0], track.clips[0])
+        self.assertEqual(changed.clips[1], replace(track.clips[1], source_start=1, fade_in=0.5))
+        for text in ("Volumen de pista 100 % → 60 %", "Segmento 2", "Origen en el archivo 0 s → 1 s"):
+            self.assertIn(text, summary[0])
+        explicit = parse_plan(response(step | {"clip": 1}))
+        self.assertEqual(evaluate(project, explicit, selected_audio=(1, 2), prefer_selection=True)[0], result)
+        locked = replace(project, edit=project.edit.with_audio_tracks((replace(track, locked=True),)))
+        with self.assertRaisesRegex(AudioReviewRequired, "Narración.*bloqueada"):
+            evaluate(locked, explicit)
+        with self.assertRaisesRegex(AudioReviewRequired, "recorte cambia la selección"):
+            evaluate(project, parse_plan(response({"accion": "recortar", "inicio": 3, "fin": 8}, step)),
+                     selected_audio=(1, 2))
+
+    def test_review_reports_moved_video_and_replaced_cues(self):
+        video, _ = self.project.media
+        clips = (VideoClip(video, 0, 4), VideoClip(video, 4, 8))
+        edit = self.project.edit.with_clips(clips)
+        project = replace(self.project, edit=edit)
+        trim = {"accion": "recortar", "inicio": 1, "fin": 8}
+        captions = {"accion": "generar_subtitulos"}
+        _, summary = evaluate(project, parse_plan(response(trim, captions)))
+        self.assertIn("Clip de video 2 · base.mp4 00:00:04.000–00:00:08.000 → 00:00:03.000–00:00:07.000", summary[0])
+        self.assertIn("Se reemplaza 1 fila de subtítulos de 00:00:01.000–00:00:02.000", summary[1])
+
+    def test_cancelled_or_invalid_later_step_does_not_modify_project(self):
+        project = self.project
+        trim = {"accion": "recortar", "inicio": 1, "fin": 8}
+        broken = {"accion": "posicionar_capa", "capa": 1, "x": 50}
+        with self.assertRaisesRegex(MediaError, "Capa 1"):
+            evaluate(project, parse_plan(response(trim, broken)))
+        cancel = Event()
+        with self.assertRaises(Cancelled):
+            evaluate(project, parse_plan(response(trim)), cancel=cancel, progress=lambda _: cancel.set())
+        self.assertEqual(project.edit.duration, 8)
+        self.assertEqual(project.edit.cues, (Cue(2, 3, "Prueba"),))
 
     def test_rejects_unknown_actions_paths_parameters_and_invalid_ranges(self):
         for step in ({"accion": "comando", "comando": "dir"},
@@ -236,7 +289,8 @@ class AssistantInterfaceTests(unittest.TestCase):
                 self.attempts += 1
                 if self.attempts == 1:
                     return response({"accion": "recortar", "inicio": 0, "fin": 30})
-                assert "validacion_anterior" in json.loads(prompt)
+                if self.attempts == 2:
+                    assert "validacion_anterior" in json.loads(prompt)
                 return response({"accion": "recortar", "inicio": 0, "fin": 1},
                                 {"accion": "ajustar_audio", "pista": "video", "volumen": 35})
 
@@ -287,6 +341,23 @@ class AssistantInterfaceTests(unittest.TestCase):
                 self.assertTrue(dialog.image.isVisible())
                 self.assertEqual(window.assistant_engines["Ollama"].attempts, 2)
                 self.assertEqual(window.snapshot_edit().duration, 2)
+                self.assertIn("Volumen 100 % → 35 %", dialog.review.toPlainText())
+                project = window.project_snapshot()
+                changed = replace(project, edit=replace(project.edit, volume=70))
+                with patch.object(window, "project_snapshot", side_effect=[project, changed]):
+                    dialog.apply.click()
+                    wait()
+                self.assertIn("cambió durante", dialog.status.text())
+                self.assertFalse(dialog.apply.isEnabled())
+                self.assertEqual(window.snapshot_edit().duration, 2)
+                dialog.propose.click()
+                wait()
+                with patch.object(window, "project_snapshot", return_value=changed):
+                    dialog.apply.click()
+                self.assertIn("proyecto cambió", dialog.status.text())
+                self.assertFalse(dialog.apply.isEnabled())
+                dialog.propose.click()
+                wait()
                 dialog.apply.click()
                 wait()
                 self.assertEqual(window.snapshot_edit().duration, 1)
@@ -294,6 +365,11 @@ class AssistantInterfaceTests(unittest.TestCase):
                 window.project_menu.undo()
                 self.assertEqual(window.snapshot_edit().duration, 2)
                 self.assertEqual(window.snapshot_edit().volume, 100)
+                with patch.object(window.assistant_engines["Ollama"], "generate", side_effect=MediaError("Motor no disponible")):
+                    dialog.propose.click()
+                    wait()
+                self.assertIn("Motor no disponible", dialog.status.text())
+                self.assertFalse(dialog.apply.isEnabled())
             finally:
                 dialog.close()
                 with patch.object(window.project_menu, "ask_pending_changes",

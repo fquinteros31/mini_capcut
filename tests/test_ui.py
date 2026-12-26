@@ -1709,6 +1709,103 @@ class InterfaceTests(unittest.TestCase):
                 QTest.qWait(10)
                 app.processEvents()
 
+    def test_clip_orientation_and_speed_update_the_edited_monitor(self):
+        from PySide6.QtCore import QSettings, QTimer
+        from PySide6.QtGui import QColor
+        from PySide6.QtWidgets import QApplication, QColorDialog, QPushButton
+
+        from mi_video_studio.projects import Project
+        from mi_video_studio.render import Edit
+        from mi_video_studio.sequence import ClipTransform, VideoClip
+        from mi_video_studio.ui.main_window import MainWindow
+
+        app = QApplication.instance() or QApplication([])
+        tools = Tools.detect()
+        if tools is None:
+            self.skipTest("FFmpeg y FFprobe no disponibles")
+        with TemporaryDirectory(prefix="mvs-orientacion-ui-") as folder:
+            root = Path(folder).resolve()
+            video = root / "clip.mp4"
+            capture([tools.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=blue:s=160x96:r=30:d=2",
+                     "-c:v", "libx264", video])
+            media = tools.probe(video)
+            edit = Edit(media, 0, 1, edge=0, following_clips=(VideoClip(media, 1, 2),))
+            window = MainWindow()
+            window.settings = QSettings(str(root / "settings.ini"), QSettings.Format.IniFormat)
+            window.project_menu.checkpoint = root / "recovery.mvs"
+            window.show()
+            try:
+                window.project_menu._show(Project((media,), edit), root / "proyecto.mvs", False)
+                with patch.object(QColorDialog, "getColor", return_value=QColor("#731A72")):
+                    window.inspector.background_color.click()
+                self.assertEqual(window.snapshot_edit().canvas_background, "#731A72")
+                window.project_menu.undo()
+                self.assertEqual(window.snapshot_edit().canvas_background, "#000000")
+                window.project_menu.redo()
+                self.assertEqual(window.inspector.background_color.text(), "#731A72")
+                draft_checks = []
+
+                def rotate():
+                    dialog = app.activeModalWidget()
+                    dialog.rotation.setCurrentIndex(dialog.rotation.findData(90))
+                    dialog.flip_horizontal.setChecked(True)
+                    dialog.crop_left.setValue(20)
+                    dialog.fit_mode.setCurrentIndex(dialog.fit_mode.findData("fill"))
+                    dialog.scale.setValue(65)
+                    dialog.offset_x.setValue(20)
+                    dialog.offset_y.setValue(-25)
+                    dialog.opacity.setValue(50)
+                    dialog.speed.setCurrentIndex(dialog.speed.findData(0.5))
+                    try:
+                        wait_until(lambda: dialog.preview.loaded_request is not None
+                                   and dialog.preview.loaded_request == dialog.preview.request, timeout=15)
+                        draft = dialog.preview.loaded_request[1]
+                        draft_checks.extend((dialog.crop_right.maximum(), draft.transform, draft.canvas_background,
+                                             window.snapshot_edit().transform, draft.speed))
+                    finally:
+                        dialog.accept()
+
+                QTimer.singleShot(0, rotate)
+                window.inspector.clip_adjustments.click()
+                changed = window.snapshot_edit()
+                transform = ClipTransform(90, flip_horizontal=True, crop_left=20, fit_mode="fill", scale=65,
+                                          offset_x=20, offset_y=-25, opacity=50)
+                self.assertEqual(draft_checks, [79, transform, "#731A72", ClipTransform(), 0.5])
+                self.assertEqual(changed.transform, transform)
+                self.assertEqual((changed.duration, changed.speed), (3, 0.5))
+                self.assertEqual(changed.clips[1], edit.clips[1])
+                self.assertEqual(changed.dimensions(), (96, 160))
+                wait_until(lambda: window.preview.segment is not None, timeout=15)
+                monitor_media = tools.probe(Path(window.preview.player.source().toLocalFile()))
+                self.assertAlmostEqual(monitor_media.width / monitor_media.height, 96 / 160, delta=0.01)
+
+                window.preview.detach_segment()
+                window.seek_timeline(2.2, exact=True)
+                wait_until(lambda: window.preview.segment is not None, timeout=15)
+                monitor_media = tools.probe(Path(window.preview.player.source().toLocalFile()))
+                self.assertAlmostEqual(monitor_media.width / monitor_media.height, 96 / 160, delta=0.01)
+
+                window.select_clip(0)
+
+                def reset():
+                    dialog = app.activeModalWidget()
+                    button = next(widget for widget in dialog.findChildren(QPushButton)
+                                  if widget.text() == "Restablecer imagen")
+                    button.click()
+                    dialog.accept()
+
+                QTimer.singleShot(0, reset)
+                window.inspector.clip_adjustments.click()
+                self.assertEqual(window.snapshot_edit().transform, ClipTransform())
+                self.assertEqual(window.snapshot_edit().speed, 0.5)
+                self.assertEqual(window.snapshot_edit().dimensions(), (160, 96))
+                self.assertEqual(window.snapshot_edit().canvas_background, "#731A72")
+                window.project_menu.undo()
+                self.assertEqual(window.snapshot_edit().transform, changed.transform)
+            finally:
+                discard_and_close(window)
+                app.processEvents()
+
     def test_quick_preview_keeps_global_time_and_matches_the_export(self):
         from array import array
 

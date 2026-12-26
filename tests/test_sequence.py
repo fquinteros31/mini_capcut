@@ -2,11 +2,42 @@ import unittest
 from pathlib import Path
 
 from mi_video_studio.media import Media, MediaError
+from mi_video_studio.render import Edit
 from mi_video_studio.sequence import (ClipLook, Transition, VideoClip, clip_at, montage, prepare_video_replacement,
                                       replace_video_clip, split_clips)
+from mi_video_studio.trim import cut_at_head
 
 
 class SequenceTests(unittest.TestCase):
+    def test_speed_separates_source_from_timeline_for_split_trim_and_replacement(self):
+        video = Media(Path("video.mp4"), 8, 640, 360, 30, True)
+        photo = Media(Path("foto.png"), 0, 640, 360, 0, False, still=True)
+        for speed in (0.5, 1, 2):
+            with self.subTest(speed=speed):
+                clip = VideoClip(video, 1, 5, speed=speed)
+                self.assertEqual(clip.source_duration, 4)
+                self.assertEqual(clip.duration, 4 / speed)
+                self.assertEqual(clip.source_time(0.5), 1 + 0.5 * speed)
+                self.assertEqual(clip.timeline_offset(clip.source_time(0.5)), 0.5)
+                parts = split_clips((clip,), 0, 0.5, 30)
+                self.assertEqual((parts[0].end, parts[1].start), (clip.source_time(0.5),) * 2)
+                self.assertEqual(tuple(part.speed for part in parts), (speed, speed))
+                self.assertEqual([span.frames for span in montage(parts, 30)], [15, round(120 / speed) - 15])
+                edit = Edit.from_clips((clip,))
+                trimmed = cut_at_head(edit, 0.5, from_left=True)
+                self.assertEqual(trimmed.start, clip.source_time(0.5))
+                self.assertEqual(trimmed.duration, edit.duration - 0.5)
+                self.assertEqual(trimmed.speed, speed)
+                frozen, = replace_video_clip((clip,), 0, photo, 30, keep_duration=True)
+                self.assertEqual((frozen.speed, frozen.duration), (1, clip.duration))
+                replaced, = replace_video_clip((clip,), 0, video, 30, keep_duration=True)
+                self.assertEqual((replaced.speed, replaced.duration, replaced.end), (speed, clip.duration, 4))
+        for bad in (0, 3, True, "2"):
+            with self.subTest(speed=bad), self.assertRaises(ValueError):
+                VideoClip(video, 1, 5, speed=bad)
+        with self.assertRaises(ValueError):
+            VideoClip(photo, 0, 2, speed=2)
+
     def test_clip_replacement_keeps_block_properties_and_recomputes_a_short_transition(self):
         original = Media(Path("original.mp4"), 4, 640, 360, 30, True)
         short = Media(Path("corto.mp4"), 0.4, 640, 360, 30, True)

@@ -18,7 +18,7 @@ from mi_video_studio.media import Cancelled, MediaError, Tools, capture, windows
 from mi_video_studio.overlay_geometry import OverlayLoop
 from mi_video_studio.render import (AudioClip, ChromaSettings, Edit, H264Encoder, Overlay, command, export_mp4,
                                     caption_frame_time, extract_edit_voice, quick_sync_available, render_frame)
-from mi_video_studio.sequence import ClipLook, Transition, VideoClip
+from mi_video_studio.sequence import ClipLook, ClipTransform, Transition, VideoClip
 from mi_video_studio.subtitles import CaptionStyle, Cue, Word
 from mi_video_studio.titles import Title
 
@@ -98,6 +98,70 @@ class ExportTests(unittest.TestCase):
             for level, original_level in zip(levels, original_levels):
                 self.assertAlmostEqual(level, original_level, delta=original_level * 0.20)
             self.assertEqual(hashlib.sha256(source.read_bytes()).digest(), original)
+
+    def test_video_speed_keeps_flash_and_tone_in_sync_in_export_preview_and_voice(self):
+        from array import array
+
+        from mi_video_studio.sequence import split_clips
+
+        tools = self.tools
+        root = self.root / "velocidad"
+        root.mkdir()
+        source = root / "destello.mkv"
+        capture([tools.ffmpeg, "-v", "error", "-f", "lavfi", "-i",
+                 "color=blue:s=80x64:r=30:d=3,drawbox=color=red:t=fill:enable='gte(t,1)*lt(t,1.4)'",
+                 "-f", "lavfi", "-i", "aevalsrc='if(gte(t,1)*lt(t,1.4),0.4*sin(2*PI*500*t),0)':s=48000:d=3",
+                 "-c:v", "libx264", "-c:a", "pcm_s16le", source])
+        media = tools.probe(source)
+        original = source.read_bytes()
+
+        def flash_frame(path):
+            rgb = capture([tools.ffmpeg, "-v", "error", "-i", path, "-an", "-f", "rawvideo",
+                           "-pix_fmt", "rgb24", "-"], binary=True)
+            stride = media.width * media.height * 3
+            return next(frame for frame, red in enumerate(rgb[::stride]) if red > 180)
+
+        def beep_time(path):
+            pcm = capture([tools.ffmpeg, "-v", "error", "-i", path, "-vn", "-ac", "1", "-ar", "16000",
+                           "-f", "s16le", "-"], binary=True)
+            samples = array("h", pcm)
+            return next(index / 16000 for index, value in enumerate(samples) if abs(value) > 2100)
+
+        for speed in (0.5, 1, 2):
+            with self.subTest(speed=speed):
+                edit = Edit(media, 0.25, 2.75, edge=0, speed=speed)
+                expected = 0.75 / speed
+                whole, part, divided = (root / f"{name}-{speed}.mp4" for name in ("completo", "tramo", "dividido"))
+                voice = root / f"voz-{speed}.wav"
+                still = root / f"monitor-{speed}.png"
+                fragment = ((round(expected * 30) - 3) / 30, (round(expected * 30) + 4) / 30)
+                export_mp4(tools, edit, whole, Event(), lambda _: None)
+                export_mp4(tools, edit, part, Event(), lambda _: None, preview=True, fragment=fragment)
+                clips = split_clips(edit.clips, 0, (round(expected * 30) - 5) / 30, edit.fps)
+                export_mp4(tools, edit.with_clips(clips), divided, Event(), lambda _: None)
+                extract_edit_voice(tools, edit, None, voice, Event(), fragment=fragment)
+                observed = flash_frame(whole)
+                self.assertAlmostEqual(observed / 30, expected, delta=1 / 30)
+                self.assertAlmostEqual(tools.probe(whole).duration, edit.duration, delta=1 / 30)
+                for path, origin in ((whole, 0), (part, fragment[0]), (divided, 0)):
+                    flash = flash_frame(path) / 30 + origin
+                    self.assertAlmostEqual(flash, observed / 30, delta=1 / 30 + 1e-8)
+                    self.assertAlmostEqual(beep_time(path) + origin, flash, delta=1 / 30 + 1e-8, msg=path.name)
+                self.assertAlmostEqual(beep_time(voice) + fragment[0], observed / 30, delta=1 / 30 + 1e-8)
+                still.write_bytes(render_frame(tools, edit, (observed + 1) / 30, Event()))
+                self.assertGreater(raw_video(tools, still, 0)[0], 180)
+        outgoing = VideoClip(media, 0.9, 1.4, transition=Transition("fade", 0.2), speed=0.5)
+        incoming = VideoClip(media, 1.4, 2.4, speed=2)
+        transition = Edit.from_clips((outgoing, incoming), edge=0)
+        whole, part, still = (root / name for name in ("fundido.mp4", "fundido-tramo.mp4", "fundido.png"))
+        export_mp4(tools, transition, whole, Event(), lambda _: None)
+        export_mp4(tools, transition, part, Event(), lambda _: None, preview=True, fragment=(26 / 30, 1.2))
+        still.write_bytes(render_frame(tools, transition, 0.9, Event()))
+        for path, time in ((whole, 0.9), (part, 1 / 30), (still, 0)):
+            red, green, blue = raw_video(tools, path, time)[:3]
+            self.assertTrue(95 < red < 160 and green < 20 and 95 < blue < 160,
+                            (path.name, red, green, blue))
+        self.assertEqual(source.read_bytes(), original)
 
     def test_photo_primary_with_transition_video_audio_preview_and_split(self):
         from mi_video_studio.sequence import split_clips
@@ -1170,3 +1234,91 @@ class ExportTests(unittest.TestCase):
         self.assertLess(max(red, green, blue_value) - min(red, green, blue_value), 6)
         self.assertGreater(red, 45)
         self.assertGreater(raw_video(tools, target, 0.75)[2], 220)
+
+    def test_clip_orientation_matches_monitor_fragment_and_export(self):
+        tools = self.tools
+        root = self.root / "orientacion"
+        root.mkdir()
+        video, phone, photo = (root / name for name in ("esquinas.mp4", "telefono.mp4", "foto.png"))
+        pattern = "color=red:s=160x96:r=30:d=1"
+        for x, y, color in ((80, 0, "lime"), (0, 48, "blue"), (80, 48, "yellow")):
+            pattern += f",drawbox=x={x}:y={y}:w=80:h=48:color={color}:t=fill"
+        capture([tools.ffmpeg, "-v", "error", "-f", "lavfi", "-i", pattern,
+                 "-f", "lavfi", "-i", "sine=duration=1", "-c:v", "libx264", "-c:a", "aac", "-shortest", video])
+        capture([tools.ffmpeg, "-v", "error", "-display_rotation:v:0", "90", "-i", video,
+                 "-map", "0", "-c", "copy", phone])
+        capture([tools.ffmpeg, "-v", "error", "-i", video, "-vf", "transpose=clock",
+                 "-frames:v", "1", "-threads", "1", photo])
+        landscape, tagged, portrait = (tools.probe(path) for path in (video, phone, photo))
+        self.assertEqual((tagged.width, tagged.height), (96, 160))
+        self.assertTrue(portrait.still)
+        originals = {path: path.read_bytes() for path in (video, phone, photo)}
+        colors = {"R": (255, 0, 0), "G": (0, 255, 0), "B": (0, 0, 255), "Y": (255, 255, 0), "K": (0, 0, 0),
+                  "W": (255, 255, 255), "r": (255, 127, 127), "g": (127, 255, 127),
+                  "b": (127, 127, 255), "y": (255, 255, 127)}
+
+        def check(path, time, size, points, expected):
+            rgb = raw_video(tools, path, time)
+            width, height = size
+            self.assertEqual(len(rgb), width * height * 3)
+            for (x, y), key in zip(points, expected, strict=True):
+                offset = (y * width + x) * 3
+                for actual, wanted in zip(rgb[offset:offset + 3], colors[key]):
+                    self.assertAlmostEqual(actual, wanted, delta=20, msg=f"{path.name} ({x}, {y}) {key}")
+
+        portrait_points = ((24, 35), (72, 35), (24, 125), (72, 125))
+        baseline = root / "reloj-del-telefono.png"
+        plain = Edit(tagged, 0, 1, edge=0)
+        baseline.write_bytes(render_frame(tools, plain, 0.4, Event()))
+        check(baseline, 0, (96, 160), portrait_points, "GYRB")
+
+        cases = (
+            ("vertical", Edit(landscape, 0, 1, edge=0, aspect="9:16",
+                              transform=ClipTransform(90, flip_horizontal=True)),
+             (96, 170), (*portrait_points, (48, 1)), "RBGYK"),
+            ("telefono", replace(plain, transform=ClipTransform(90)),
+             (160, 96), ((35, 24), (125, 24), (35, 72), (125, 72)), "RGBY"),
+            ("cuadrado", Edit(portrait, 0, 1, edge=0, aspect="1:1",
+                              transform=ClipTransform(270, flip_vertical=True)),
+             (96, 96), ((24, 36), (72, 36), (24, 60), (72, 60), (48, 5)), "BYRGK"),
+            ("recortar-y-girar", Edit(landscape, 0, 1, edge=0, transform=ClipTransform(90, crop_left=50)),
+             (96, 160), ((24, 60), (72, 60), (24, 100), (72, 100), (48, 20)), "YGYGK"),
+            ("ajustar", Edit(landscape, 0, 1, edge=0, aspect="1:1", transform=ClipTransform(crop_left=25)),
+             (96, 96), ((20, 34), (44, 34), (20, 64), (44, 64), (48, 5)), "RGBYK"),
+            ("rellenar", Edit(landscape, 0, 1, edge=0, aspect="1:1",
+                              transform=ClipTransform(crop_left=25, fit_mode="fill")),
+             (96, 96), ((20, 5), (44, 5), (20, 90), (44, 90)), "RGBY"),
+            ("fondo", Edit(landscape, 0, 1, edge=0, aspect="1:1", canvas_background="#FFFFFF"),
+             (96, 96), ((24, 34), (70, 34), (24, 64), (70, 64), (48, 5)), "RGBYW"),
+            ("colocacion", Edit(landscape, 0, 1, edge=0, aspect="1:1", canvas_background="#FFFFFF",
+                                transform=ClipTransform(scale=50, offset_x=25, offset_y=-25, opacity=50)),
+             (96, 96), ((58, 16), (87, 16), (58, 31), (87, 31), (24, 24), (65, 60)), "rgbyWW"),
+        )
+        for label, edit, size, points, expected in cases:
+            with self.subTest(label=label):
+                self.assertEqual(edit.dimensions(), size)
+                whole, fragment = (root / f"{label}-{name}.mp4" for name in ("completo", "tramo"))
+                monitor = root / f"{label}-monitor.png"
+                monitor.write_bytes(render_frame(tools, edit, 0.4, Event()))
+                export_mp4(tools, edit, whole, Event(), lambda _: None)
+                export_mp4(tools, edit, fragment, Event(), lambda _: None, preview=True, fragment=(0.2, 0.8))
+                for path, time in ((monitor, 0), (whole, 0.4), (fragment, 0.2)):
+                    check(path, time, size, points, expected)
+                exported = tools.probe(whole)
+                self.assertAlmostEqual(exported.duration, 1, delta=0.04)
+                self.assertEqual(exported.has_audio, edit.base.has_audio)
+        thin_crop = Edit(landscape, 0, 1, edge=0, transform=ClipTransform(crop_left=99))
+        self.assertTrue(render_frame(tools, thin_crop, 0.4, Event()).startswith(b"\x89PNG"))
+        transition = Edit(landscape, 0, 1, edge=0, aspect="1:1", canvas_background="#FFFFFF",
+                          transition=Transition("fade", 0.4), transform=ClipTransform(opacity=0),
+                          following_clips=(VideoClip(landscape, 0, 1, transform=ClipTransform(fit_mode="fill", scale=150)),))
+        whole, fragment = (root / f"fundido-{name}.mp4" for name in ("completo", "tramo"))
+        export_mp4(tools, transition, whole, Event(), lambda _: None)
+        export_mp4(tools, transition, fragment, Event(), lambda _: None, preview=True, fragment=(0.4, 1.5))
+        self.assertTrue(tools.probe(whole).has_audio)
+        for time, color in ((0.5, "W"), (0.8, "r"), (1.2, "R")):
+            monitor = root / f"fundido-{time}.png"
+            monitor.write_bytes(render_frame(tools, transition, time, Event()))
+            for path, position in ((whole, time), (fragment, time - 0.4), (monitor, 0)):
+                check(path, position, (96, 96), ((24, 24),), color)
+        self.assertEqual({path: path.read_bytes() for path in originals}, originals)

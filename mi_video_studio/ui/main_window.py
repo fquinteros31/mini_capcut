@@ -17,6 +17,7 @@ from ..ai_runtime import (LANGUAGES, ai_available, install_ai, persist_matte, re
 from ..audio_tracks import AudioPart, audio_index, audio_items, audio_track_name, available_start
 from ..block_copy import copy_blocks, paste_blocks
 from ..components import VERSION, install_ffmpeg, verify_ffmpeg
+from ..edit_settings import DEFAULT_CANVAS_BACKGROUND
 from ..groups import clean_groups, set_group
 from ..library import MemeSettings, chroma_available, inspect_library, save_asset, verify_asset
 from ..library_transfer import export_library, import_library, plan_import
@@ -26,7 +27,7 @@ from ..overlay_geometry import overlay_at, overlay_span
 from ..png_sequence import export_png_sequence
 from ..projects import Project, referenced_paths
 from ..render import AudioClip, H264Encoder, Overlay, caption_frame_time, export_mp4, frame_time
-from ..sequence import ClipLook, VideoClip, clip_at, montage, prepare_video_replacement, reorder_group, split_clips
+from ..sequence import ClipLook, ClipTransform, VideoClip, clip_at, montage, prepare_video_replacement, reorder_group, split_clips
 from ..subtitles import CaptionStyle, format_time
 from ..trim import cut_at_head, move_blocks, remove_blocks, shift_caption, split_audio_at
 from .audio_mixer import AudioMixer
@@ -953,6 +954,7 @@ class MainWindow(QMainWindow):
         previous, self.proxy = self.proxy, None
         if project.edit is None:
             self.preview.load()
+            self.inspector.set_background_color(DEFAULT_CANVAS_BACKGROUND)
         elif self.preview.canvas_mode:
             self.preview.show_canvas(False)
         self.cues = ()
@@ -1082,9 +1084,9 @@ class MainWindow(QMainWindow):
             clip = self.inspector.clips[self.inspector.clip_index]
             seconds = clip.start if position is None else position
             if clip.media.still:
-                self.preview.show_photo(self.tools, clip, seconds - clip.start)
+                self.preview.show_photo(self.tools, clip, clip.timeline_offset(seconds))
                 span = montage(self.inspector.clips, self.inspector.fps.currentData())[self.inspector.clip_index]
-                self.timeline.set_position(span.start / self.inspector.fps.currentData() + seconds - clip.start)
+                self.timeline.set_position(span.start / self.inspector.fps.currentData() + clip.timeline_offset(seconds))
                 return
             self.preview.load(clip.media.path, clip.media.path.name, round(seconds * 1000),
                               autoplay=autoplay)
@@ -1100,7 +1102,7 @@ class MainWindow(QMainWindow):
             index, start = clip_at(self.inspector.clips, position, self.inspector.fps.currentData())
             self.select_clip(index)
             clip = self.inspector.clips[index]
-            self.show_original(autoplay=True, position=min(clip.end, clip.start + position - start))
+            self.show_original(autoplay=True, position=min(clip.end, clip.source_time(position - start)))
             return
         index = self.inspector.clip_index
         clip = self.inspector.clips[index]
@@ -1115,7 +1117,7 @@ class MainWindow(QMainWindow):
             return
         span = montage(self.inspector.clips, self.inspector.fps.currentData())[index]
         elapsed = self.timeline.time - span.start / self.inspector.fps.currentData()
-        position = clip.start + elapsed if 0 <= elapsed < clip.duration else clip.start
+        position = clip.source_time(elapsed) if 0 <= elapsed < clip.duration else clip.start
         self.show_original(autoplay=True, position=position)
 
     def preview_interval(self):
@@ -1407,7 +1409,7 @@ class MainWindow(QMainWindow):
     def edit_clip(self):
         index = self.inspector.clip_index
         clips = self.inspector.clips
-        dialog = ClipDialog(self, clips, index, self.inspector.fps.currentData())
+        dialog = ClipDialog(self, self.snapshot_edit(), index, self.tools, self.timeline.time)
         if dialog.exec() and dialog.clip != clips[index]:
             self.inspector.replace_clip(index, dialog.clip)
             self.edit_changed()
@@ -1706,14 +1708,15 @@ class MainWindow(QMainWindow):
         else:
             self.quick_preview.cancel()
             clip = edit.clips[index]
-            source_time = min(clip.end, clip.start + position - start)
+            source_time = min(clip.end, clip.source_time(position - start))
             transition = index > 0 and position < start + self.timeline.spans[index - 1].overlap / edit.fps
             if self.tools and (edit.overlays or edit.titles or edit.cues or edit.aspect != "Original"
-                               or transition or clip.look != ClipLook()):
+                               or transition or clip.speed != 1 or clip.look != ClipLook() or clip.transform != ClipTransform()
+                               or edit.clips[0].transform.swaps_axes or edit.canvas_background != DEFAULT_CANVAS_BACKGROUND):
                 self.preview.wait_for_edit(position, edit.duration)
                 self._monitor_seek.start()
             elif clip.media.still:
-                self.preview.show_photo(self.tools, clip, source_time - clip.start, edit_source=True)
+                self.preview.show_photo(self.tools, clip, clip.timeline_offset(source_time), edit_source=True)
             else:
                 self.preview.player.pause()
                 self.preview.load(clip.media.path, clip.media.path.name,
@@ -1739,7 +1742,7 @@ class MainWindow(QMainWindow):
                 span = self.timeline.spans[index]
             else:
                 span = montage(self.inspector.clips, fps)[index]
-            time = span.start / fps + max(0, min(span.frames / fps, time - span.clip.start))
+            time = span.start / fps + max(0, min(span.frames / fps, span.clip.timeline_offset(time)))
         self.timeline.set_position(time, follow=self.preview.player.isPlaying())
 
     def select_track(self, track, index):

@@ -10,8 +10,9 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QForm
                                QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QTabWidget,
                                QVBoxLayout, QWidget)
 
-from ..assistant_plan import (PLAN_SCHEMA, bind_voice_selection, evaluate, model_context, parse_plan,
-                              persist_prepared_backgrounds)
+from ..assistant_plan import (PLAN_SCHEMA, AudioReviewRequired, Plan, bind_voice_selection, evaluate, model_context,
+                              parse_plan, persist_prepared_backgrounds, refers_to_audio_selection)
+from ..audio_tracks import audio_track_name
 from ..edit_settings import PREVIEW_EDGE
 from ..local_assistant import ENGINES, Ollama, find_executable, managed_root
 from ..media import Cancelled, MediaError, components_root
@@ -47,7 +48,10 @@ Referencia de operaciones:
   y duracion (segundos que permanece la capa en el montaje). posicionar_capa cambia una capa existente.
   quitar_fondo recorta a una persona del medio y agrega el resultado como capa.
 - ajustar_audio con pista="video" cambia el volumen del clip. Con pista="musica", usa el número del campo audio
-  para elegir una pista adicional cuando hay varias. agregar_audio crea una pista con el sonido de un medio.
+  para elegir una pista adicional cuando hay varias. El volumen afecta toda la pista. Para cambiar inicio en el
+  montaje, origen en el archivo o fundidos de una pista con varios segmentos, usa clip con el número del segmento.
+  Usa el bloque de audio seleccionado si se refiere a él. Si falta el destino, pregunta. No elijas otro destino si
+  la pista está bloqueada. El campo clip se cuenta desde 1 dentro de cada pista. agregar_audio crea una pista.
 - generar_subtitulos transcribe con Whisper. Español es idioma="es" y Small es modelo="small".
   Usa fuente="pista" y audio con el número de pistas_de_audio para aislar voz; fuente="mezcla" usa la mezcla.
   bloque_seleccionado identifica el bloque de la línea de tiempo. seleccion identifica un medio importado.
@@ -75,11 +79,12 @@ class AssistantDialog(QDialog):
         self.setWindowTitle("Asistente de edición local")
         self.resize(735, 690)
         self.project = self.plan = self.prepared = self.release = None
+        self.audio_review = {}
         self.installed = {}
         self.callback = None
         self.error_hint = ""
         self.closing = False
-        self.jobs = Jobs(self)
+        self.jobs = Jobs(self, discard_cancelled=True)
         self.jobs.finished.connect(self._finished)
         layout = QVBoxLayout(self)
         self.enabled = QCheckBox("Activar asistente local")
@@ -254,6 +259,7 @@ class AssistantDialog(QDialog):
 
     def _edited_instruction(self):
         self.project = self.plan = self.prepared = None
+        self.audio_review = {}
         self.image.hide()
         self.review.clear()
         self._controls()
@@ -441,6 +447,10 @@ class AssistantDialog(QDialog):
         timeline = self.window.timeline
         block = timeline.active_selection if not timeline.group_selection else None
         context = model_context(project, selected.path if selected else None, position, text, block=block)
+        selection = context["bloque_seleccionado"]
+        audio_review = {"selected_audio": (selection["audio"], selection["clip"])
+                        if selection and selection["tipo"] == "audio" else None,
+                        "prefer_selection": refers_to_audio_selection(text)}
         engine, model = self.engine, self.model.currentData().name
         tools = self.window.tools
 
@@ -453,8 +463,12 @@ class AssistantDialog(QDialog):
                     plan = bind_voice_selection(parse_plan(proposal), text, context["bloque_seleccionado"])
                     if plan.question:
                         return plan, (), b"", 0.0
-                    draft, description = evaluate(project, plan)
+                    draft, description = evaluate(project, plan, cancel=cancel, **audio_review)
                     break
+                except AudioReviewRequired as error:
+                    return Plan((), str(error)), (), b"", 0.0
+                except Cancelled:
+                    raise
                 except MediaError as error:
                     if attempt:
                         raise
@@ -469,16 +483,24 @@ class AssistantDialog(QDialog):
             if plan.question:
                 self.review.setPlainText(plan.question)
                 return
-            lines = [f"{i}. {line}" for i, line in enumerate(description, 1)]
-            if plan.needs_ai:
-                lines.append("Usa Previsualizar con IA para ver el fondo o el texto generado antes de confirmar.")
-            self.review.setPlainText("\n".join(lines))
+            self.project, self.plan = project, plan
+            self.audio_review = audio_review
+            self._show_review(description)
             self._display_frame(frame, time)
             if not frame:
                 self.status.setText("Plan validado. El fotograma de vista previa no está disponible.")
-            self.project, self.plan = project, plan
 
         self._work("Interpretando la instrucción en este equipo…", work, proposed, indeterminate=True)
+
+    def _show_review(self, description):
+        lines = [f"{i}. {line}" for i, line in enumerate(description, 1)]
+        locked = [audio_track_name(track, lane) for lane, track in enumerate(self.project.edit.audio_tracks)
+                  if track.locked]
+        if locked:
+            lines.append("Pistas de audio bloqueadas · " + ", ".join(locked))
+        if self.plan.needs_ai and self.prepared is None:
+            lines.append("Usa Previsualizar con IA para ver el fondo o el texto generado antes de confirmar.")
+        self.review.setPlainText("\n\n".join(lines))
 
     @staticmethod
     def _frame(tools, project, position, cancel):
@@ -506,17 +528,20 @@ class AssistantDialog(QDialog):
         if not tools or project is None or plan is None or not plan.needs_ai:
             return
         position = self.window.timeline.time
+        audio_review = self.audio_review
 
         def work(cancel, progress):
-            updated, _ = evaluate(project, plan, tools=tools, cancel=cancel, progress=progress, preview=True)
+            updated, description = evaluate(project, plan, tools=tools, cancel=cancel, progress=progress,
+                                            preview=True, **audio_review)
             if any(step["accion"] == "quitar_fondo" for step in plan.operations) and updated.edit.overlays:
                 sample_at = updated.edit.overlays[-1].start
             else:
                 sample_at = position
-            return updated, *self._frame(tools, updated, sample_at, cancel)
+            return updated, description, *self._frame(tools, updated, sample_at, cancel)
 
         def ready(result):
-            self.prepared, frame, time = result
+            self.prepared, description, frame, time = result
+            self._show_review(description)
             self._display_frame(frame, time)
             self.status.setText("Borrador con IA calculado. Confirma para incorporarlo al proyecto.")
 
@@ -538,6 +563,7 @@ class AssistantDialog(QDialog):
         def applied(result):
             updated, _ = result
             if self.window.project_snapshot() != project:
+                self._edited_instruction()
                 self.status.setText("El proyecto cambió durante la operación. Genera un plan nuevo.")
                 return
             if updated != project:
@@ -548,14 +574,19 @@ class AssistantDialog(QDialog):
             if plan.exports:
                 QTimer.singleShot(0, lambda window=self.window: window.render(False))
 
-        if self.prepared is None:
-            self._work("Aplicando el plan confirmado…",
-                       lambda cancel, progress: evaluate(project, plan, tools=tools, cancel=cancel, progress=progress),
-                       applied)
-        elif any(step["accion"] == "quitar_fondo" for step in plan.operations):
-            prepared = self.prepared
-            self._work("Guardando recortes del plan…",
-                       lambda cancel, progress: (persist_prepared_backgrounds(project, prepared, tools, cancel, progress), ()),
-                       applied)
+        prepared, audio_review = self.prepared, self.audio_review
+        has_background = any(step["accion"] == "quitar_fondo" for step in plan.operations)
+
+        def prepare(cancel, progress):
+            updated = prepared
+            if updated is None:
+                updated, _ = evaluate(project, plan, tools=tools, cancel=cancel, progress=progress,
+                                      preview=True, **audio_review)
+            if has_background:
+                updated = persist_prepared_backgrounds(project, updated, tools, cancel, progress)
+            return updated, ()
+
+        if prepared is None or has_background:
+            self._work("Aplicando el plan confirmado…", prepare, applied)
         else:
-            applied((self.prepared, ()))
+            applied((prepared, ()))

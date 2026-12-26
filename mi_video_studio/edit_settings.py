@@ -8,6 +8,7 @@ ASPECTS = {"Original": None, "9:16": (9, 16), "16:9": (16, 9), "4:5": (4, 5),
 EXPORT_EDGES = (480, 720, 1080, 1440, 2160)
 EXPORT_FRAME_RATES = (24, 25, 30, 50, 60)
 PREVIEW_EDGE = 360
+DEFAULT_CANVAS_BACKGROUND = "#000000"
 
 
 class H264Encoder(str, Enum):

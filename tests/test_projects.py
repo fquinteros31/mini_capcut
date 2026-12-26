@@ -14,12 +14,108 @@ from mi_video_studio.media import Media, MediaError
 from mi_video_studio.overlay_geometry import OverlayLoop, overlay_span
 from mi_video_studio.projects import Marker, MissingMedia, Project, load_project, save_project
 from mi_video_studio.render import AudioClip, ChromaSettings, Edit, InvalidSource, Overlay
-from mi_video_studio.sequence import ClipLook, Transition, VideoClip
+from mi_video_studio.sequence import ClipLook, ClipTransform, Transition, VideoClip
 from mi_video_studio.subtitles import CaptionStyle, Cue, Word
 from mi_video_studio.titles import Title
 
 
 class ProjectTests(unittest.TestCase):
+    def test_video_speed_roundtrips_and_uses_version_27_only_when_needed(self):
+        edit = Edit(self.media, 0, 2, speed=0.5, following_clips=(VideoClip(self.media, 2, 4, speed=2),))
+        project = Project((self.media,), edit)
+        save_project(self.project, project)
+        record = json.loads(self.project.read_text(encoding="utf-8"))
+        self.assertEqual(record["version"], 27)
+        self.assertEqual(record["edit"]["following_clips"][0]["speed"], 2)
+        self.assertEqual(load_project(self.project, self, Event(), lambda _: None), project)
+        self.project.write_text(json.dumps(record | {"version": 26}), encoding="utf-8")
+        with self.assertRaisesRegex(MediaError, "versión 27"):
+            load_project(self.project, self, Event(), lambda _: None)
+        identity = edit.with_clips(tuple(replace(clip, speed=1) for clip in edit.clips))
+        save_project(self.project, replace(project, edit=identity), overwrite=True)
+        record = json.loads(self.project.read_text(encoding="utf-8"))
+        self.assertEqual(record["version"], 2)
+        self.assertNotIn("speed", record["edit"])
+        self.assertNotIn("speed", record["edit"]["following_clips"][0])
+
+    def test_clip_placement_and_canvas_background_require_version_26_independently(self):
+        framing = ClipTransform(90, crop_right=10)
+        placement = replace(framing, scale=75, offset_x=-22, offset_y=10, opacity=50)
+        base = Edit(self.media, 0, 2, edge=0, transform=framing)
+        for changes in ({"canvas_background": "#327FA0"}, {"transform": placement},
+                        {"canvas_background": "#327FA0", "transform": placement}):
+            with self.subTest(changes=changes):
+                project = Project((self.media,), replace(base, **changes))
+                save_project(self.project, project, overwrite=True)
+                record = json.loads(self.project.read_text(encoding="utf-8"))
+                self.assertEqual(record["version"], 26)
+                self.assertEqual(load_project(self.project, self, Event(), lambda _: None), project)
+                self.project.write_text(json.dumps(record | {"version": 25}), encoding="utf-8")
+                with self.assertRaisesRegex(MediaError, "versión 26"):
+                    load_project(self.project, self, Event(), lambda _: None)
+        for fields in ({"scale": 0}, {"offset_x": 102}, {"offset_y": True}, {"opacity": -1}):
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                ClipTransform(**fields)
+        with self.assertRaisesRegex(MediaError, "color de fondo"):
+            replace(base, canvas_background="beige").validate(project=True)
+        save_project(self.project, Project((self.media,), base), overwrite=True)
+        record = json.loads(self.project.read_text(encoding="utf-8"))
+        self.assertEqual(record["version"], 25)
+        self.assertNotIn("canvas_background", record["edit"])
+        self.assertNotIn("scale", record["edit"]["transform"])
+
+    def test_clip_framing_roundtrips_and_uses_version_25_only_when_needed(self):
+        orientation = ClipTransform(90)
+        transform = replace(orientation, crop_left=15, crop_bottom=20, fit_mode="fill")
+        edit = Edit(self.media, 0, 2, edge=0, transform=transform)
+        project = Project((self.media,), edit)
+        save_project(self.project, project)
+        record = json.loads(self.project.read_text(encoding="utf-8"))
+        self.assertEqual(record["version"], 25)
+        self.assertNotIn("crop_right", record["edit"]["transform"])
+        self.assertEqual(load_project(self.project, self, Event(), lambda _: None), project)
+        self.assertEqual(edit.dimensions(), replace(edit, transform=orientation).dimensions())
+        self.project.write_text(json.dumps(record | {"version": 24}), encoding="utf-8")
+        with self.assertRaisesRegex(MediaError, "versión 25"):
+            load_project(self.project, self, Event(), lambda _: None)
+        save_project(self.project, replace(project, edit=replace(edit, transform=orientation)), overwrite=True)
+        record = json.loads(self.project.read_text(encoding="utf-8"))
+        self.assertEqual(record["version"], 24)
+        self.assertNotIn("fit_mode", record["edit"]["transform"])
+        for fields in ({"crop_left": True}, {"crop_top": 60, "crop_bottom": 40}, {"crop_right": -1},
+                       {"fit_mode": "stretch"}):
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                ClipTransform(**fields)
+
+    def test_clip_orientation_roundtrips_and_preserves_previous_minimum_version(self):
+        first = VideoClip(self.media, 0, 2, look=ClipLook(10), transform=ClipTransform(90, flip_vertical=True))
+        second = VideoClip(self.media, 2, 4, transform=ClipTransform(180, flip_horizontal=True))
+        edit = Edit.from_clips((first, second), edge=0)
+        project = Project((self.media,), edit)
+        save_project(self.project, project)
+        record = json.loads(self.project.read_text(encoding="utf-8"))
+        self.assertEqual(record["version"], 24)
+        self.assertEqual(load_project(self.project, self, Event(), lambda _: None), project)
+        self.assertEqual(edit.dimensions(), (self.media.height, self.media.width))
+
+        self.project.write_text(json.dumps(record | {"version": 23}), encoding="utf-8")
+        with self.assertRaisesRegex(MediaError, "versión 24"):
+            load_project(self.project, self, Event(), lambda _: None)
+        for fields in ({"rotation": 45}, {"rotation": False}, {"flip_vertical": 1}):
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                ClipTransform(**fields)
+
+        first = replace(first, transform=ClipTransform())
+        save_project(self.project, replace(project, edit=edit.with_clips((first, second))), overwrite=True)
+        record = json.loads(self.project.read_text(encoding="utf-8"))
+        self.assertEqual(record["version"], 24)
+        self.assertNotIn("transform", record["edit"])
+        second = replace(second, transform=ClipTransform())
+        save_project(self.project, replace(project, edit=edit.with_clips((first, second))), overwrite=True)
+        record = json.loads(self.project.read_text(encoding="utf-8"))
+        self.assertEqual(record["version"], 4)
+        self.assertNotIn("transform", record["edit"]["following_clips"][0])
+
     def test_caption_writing_roundtrips_and_uses_minimum_version_when_reset(self):
         base = replace(CaptionStyle.from_base("Clásico"), slide_in_ms=225, font="Impact")
         style = replace(base, type_on_ms=600)

@@ -11,13 +11,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .audio_tracks import AudioClip, audio_items
-from .composition import graph_option, primary_tracks
-from .edit_settings import ASPECTS, EXPORT_EDGES, EXPORT_FRAME_RATES, PREVIEW_EDGE, H264Encoder
+from .composition import RETIMED_PREROLL_SECONDS, graph_option, primary_tracks
+from .edit_settings import ASPECTS, DEFAULT_CANVAS_BACKGROUND, EXPORT_EDGES, EXPORT_FRAME_RATES, PREVIEW_EDGE, H264Encoder
 from .media import (Cancelled, Media, MediaError, capture, error_message, log_tail, popen, progress_updates,
                     protect_sources, publish_output, validate_mp4_name, windows_command_units)
 from .overlay_geometry import (MAX_TIMELINE_TIME, OverlayLoop, cycle_frame_offset, cycle_frames, cycle_phase,
                                overlay_box, overlay_span)
-from .sequence import ClipLook, ClipSpan, Transition, VideoClip, clip_at, montage
+from .sequence import ClipLook, ClipSpan, ClipTransform, Transition, VideoClip, clip_at, montage
 from .subtitles import MAX_CAPTION_HEIGHT, STYLES, CaptionStyle, Cue, caption_intervals, write_ass
 from .titles import Title
 
@@ -117,10 +117,14 @@ class Edit:
     caption_height: int = 0
     extra_audio: tuple[AudioClip, ...] = ()
     group_id: int = 0
+    transform: ClipTransform = ClipTransform()
+    canvas_background: str = DEFAULT_CANVAS_BACKGROUND
+    speed: float = 1.0
 
     @cached_property
     def clips(self):
-        return (VideoClip(self.base, self.start, self.end, self.volume, self.look, self.transition, self.group_id),
+        return (VideoClip(self.base, self.start, self.end, self.volume, self.look, self.transition, self.group_id,
+                          transform=self.transform, speed=self.speed),
                 *self.following_clips)
 
     @property
@@ -135,7 +139,8 @@ class Edit:
     def _clip_fields(clips):
         first, *rest = clips
         return dict(base=first.media, start=first.start, end=first.end, volume=first.volume,
-                    look=first.look, transition=first.transition, group_id=first.group_id, following_clips=tuple(rest))
+                    look=first.look, transition=first.transition, group_id=first.group_id, transform=first.transform,
+                    speed=first.speed, following_clips=tuple(rest))
 
     @classmethod
     def from_clips(cls, clips, **settings):
@@ -160,8 +165,9 @@ class Edit:
         return (last.start + last.frames) / self.fps
 
     def dimensions(self):
-        w, h = ASPECTS[self.aspect] or (self.base.width, self.base.height)
-        edge = self.edge or min(self.base.width, self.base.height)
+        size = self.clips[0].oriented_size
+        w, h = ASPECTS[self.aspect] or size
+        edge = self.edge or min(size)
         factor = edge / min(w, h)
         return max(2, 2 * round(w * factor / 2)), max(2, 2 * round(h * factor / 2))
 
@@ -172,10 +178,14 @@ class Edit:
             raise MediaError("Revisa la proporción, el estilo y los FPS del lienzo.")
         if type(self.caption_height) is not int or not 0 <= self.caption_height <= MAX_CAPTION_HEIGHT:
             raise MediaError("Revisa la altura de los subtítulos.")
+        if not isinstance(self.canvas_background, str) or re.fullmatch(r"#[0-9a-fA-F]{6}", self.canvas_background) is None:
+            raise MediaError("El color de fondo del lienzo debe usar el formato #RRGGBB.")
         edges = (0, *EXPORT_EDGES) if project else (0, PREVIEW_EDGE, *EXPORT_EDGES)
         if type(self.edge) is not int or self.edge not in edges:
             raise MediaError("La resolución del lienzo no es válida.")
         for index, clip in enumerate(self.clips, 1):
+            if not isinstance(clip.transform, ClipTransform):
+                raise MediaError(f"Clip {index}. Revisa los ajustes de orientación.")
             if (not all(map(_time_in_range, (clip.start, clip.end))) or not clip.start < clip.end
                     or clip.duration < 1 / self.fps - 1e-9 or not _integer_in_range(clip.volume, 0, 200)):
                 raise MediaError(f"Clip {index} del video principal. Revisa el intervalo y el volumen. "
@@ -435,7 +445,7 @@ def extract_edit_voice(tools, edit, source, target, cancel, *, fragment=None, st
         origin = begin
         if main:
             windows, origin = _span_window(clips, fps, begin, finish)
-            spans = tuple(ClipSpan(_slice_audio_clip(span.clip, first - span.start, frames, fps),
+            spans = tuple(ClipSpan(_slice_source_window(span.clip, first - span.start, frames, fps),
                                    first - origin, frames, overlap) for span, first, frames, overlap in windows)
             clips = tuple(span.clip for span in spans)
         bounds = (origin / fps, limit)
@@ -487,6 +497,9 @@ def _span_window(clips, fps, begin, end):
     spans = [s for s in montage(clips, fps) if s.start < end and s.start + s.frames > begin]
     # Mantén el cruce completo si uno de los límites cae dentro de una transición.
     origin = min(begin, spans[1].start) if len(spans) > 1 else begin
+    if spans[0].clip.speed != 1:
+        # Decodifica un margen acotado para estabilizar la muestra de imagen y el remuestreo.
+        origin = max(spans[0].start, origin - round(RETIMED_PREROLL_SECONDS * fps))
     if len(spans) > 1:
         end = max(end, spans[-2].start + spans[-2].frames + 1)
     result = []
@@ -514,7 +527,8 @@ def command(tools, edit, target, preview, encoder=H264Encoder.CPU, *, fragment=N
     filters = []
     spans, skip = _preview_spans(edit, first, last) if fragment else (None, 0)
     clips = tuple(s.clip for s in spans) if spans else edit.clips
-    primary_audio, index = primary_tracks(args, filters, clips, edit.fps, dimensions=(width, height), spans=spans)
+    primary_audio, index = primary_tracks(args, filters, clips, edit.fps, dimensions=(width, height),
+                                         background=edit.canvas_background, spans=spans)
     video = "base"
     if fragment:
         filters.append(f"[base]trim=start_frame={skip}:end_frame={skip + round(length * edit.fps)},"
@@ -575,14 +589,16 @@ def caption_frame_time(edit, position):
 
 
 def _slice_clip(clip, offset, frames, fps):
+    if clip.speed != 1:
+        return _slice_source_window(clip, offset, frames, fps)
     length = min(clip.duration, frames / fps)
-    start = min(clip.start + offset / fps, clip.end - length)
+    start = min(clip.source_time(offset / fps), clip.end - length)
     return replace(clip, start=start, end=min(clip.end, start + length))
 
 
-def _slice_audio_clip(clip, offset, frames, fps):
-    start = clip.start + offset / fps
-    return replace(clip, start=start, end=min(clip.end, start + frames / fps))
+def _slice_source_window(clip, offset, frames, fps):
+    start = clip.source_time(offset / fps)
+    return replace(clip, start=start, end=min(clip.end, start + (frames / fps) * clip.speed))
 
 
 def _frame_inputs(edit, time):
@@ -590,8 +606,10 @@ def _frame_inputs(edit, time):
     index, _ = clip_at(edit.clips, time, edit.fps)
     span = spans[index]
     local = round(time * edit.fps) - span.start
-    if index > 0 and local < spans[index - 1].overlap:
-        previous = spans[index - 1]
+    previous = spans[index - 1] if index and local < spans[index - 1].overlap else None
+    if span.clip.speed != 1 or (previous is not None and previous.clip.speed != 1):
+        return _preview_spans(edit, time, time + 1 / edit.fps)
+    if previous is not None:
         overlap = previous.overlap
         outgoing = _slice_clip(previous.clip, previous.frames - overlap, overlap, edit.fps)
         incoming = _slice_clip(span.clip, 0, overlap + 1, edit.fps)
@@ -616,7 +634,8 @@ def render_frame(tools, edit, position, cancel, *, separate_text=False, editable
     dimensions = edit.dimensions()
     spans, local = _frame_inputs(edit, time)
     clips = tuple(span.clip for span in spans)
-    primary_tracks(args, filters, clips, edit.fps, dimensions=dimensions, include_audio=False, spans=spans)
+    primary_tracks(args, filters, clips, edit.fps, dimensions=dimensions, background=edit.canvas_background,
+                   include_audio=False, spans=spans)
     filters.append(f"[base]trim=start_frame={local},setpts=PTS-STARTPTS[still]")
     video = "still"
     active = [layer for layer in edit.overlays if layer.start <= time < layer.start + overlay_span(layer, edit.duration)]

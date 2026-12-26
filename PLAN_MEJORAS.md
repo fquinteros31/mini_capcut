@@ -4,7 +4,7 @@ Revisión del código fuente local del 14 de diciembre de 2026. El código revis
 
 ## Cómo empezar
 
-**A01–A08, B01–B08, C01–C07 y D01–D03 completadas. D04–D06 implementadas. Quedan pendientes la evaluación visual en movimiento y la validación con voz chilena. Siguiente entrega → D07, asistente local.**
+**A01–A08, B01–B08, C01–C07, D01–D07 y E01–E02 implementadas. Quedan pendientes la evaluación visual en movimiento de D04 y la validación con voz chilena de D05. Siguiente entrega → E03, congelar un fotograma.**
 
 **Ajustes solicitados antes de continuar D03.** La biblioteca del proyecto permite quitar un medio en uso con confirmación y Deshacer. Los menús de medios y bloques ofrecen el acceso al recorte de personas y al chroma verde. El menú de la fila de una capa permite quitar esa capa. Una superposición añadida al final se coloca antes para que quede visible. El monitor refresca el montaje al salir del lienzo y al mover el cabezal. La línea de tiempo tiene reproducción y pausa de la edición. El atajo Esc actúa también con la ventana de video en pantalla completa. Estos ajustes amplían C02, C03 y C04 y aprovechan el chroma de D03. D04 conserva las mejoras de calidad del recorte.
 
@@ -344,26 +344,30 @@ Las pruebas confirmaron el alfa decodificado, la duración, el audio, la cancela
 - **Desplazamiento vertical implementado el 22 de diciembre de 2026.** **Editar subtítulos → Estilo → Personalizar** permite definir la duración y el desplazamiento inicial como porcentaje de altura. El subtítulo entra desde arriba o desde abajo y se detiene en la posición configurada. La fase se conserva entre eventos de resaltado y en la reproducción de tramos. El lienzo renderiza el subtítulo a la altura del proyecto para conservar las partes visibles al arrastrar. Los valores avanzados se guardan en la versión 22.
 - **Animación de escritura y aviso de fuentes implementados el 22 de diciembre de 2026.** **Editar subtítulos → Estilo → Personalizar** permite ajustar cuánto demora en aparecer el texto de cada grupo. El texto mantiene su posición mientras aparecen las letras. El monitor, ASS y MP4 usan el reloj del montaje y muestran la misma fase al reproducir un tramo. Si el sistema carece de la fuente seleccionada, el editor avisa y muestra la sustitución que usa FFmpeg. El proyecto conserva la fuente elegida. La duración de escritura se guarda en la versión 23 cuando se activa.
 
-### [ ] D07 · Asistente local predecible
+### [x] D07 · Asistente local predecible
 
-**Propuesta.** En `assistant_plan.py` y `ui/assistant_dialog.py` mantener el esquema cerrado de operaciones, validación determinista, revisión humana y elección de destino en la UI. Antes de añadir operaciones nuevas, mostrar un resumen por bloque con valor anterior y propuesto, clips que se desplazan, subtítulos que se reemplazan y pistas bloqueadas. Si una pista tiene varias partes, resolver la parte seleccionada o pedir precisión antes de cambiar origen o fundidos. El volumen sigue siendo de pista.
+**Implementado el 26 de diciembre de 2026.** El asistente local muestra los valores anteriores y propuestos, los clips de video que se recortan, desplazan o quitan, las filas de subtítulos que se reemplazan y las pistas de audio bloqueadas. La vista previa con IA añade el número de filas generadas. Se mantiene el esquema cerrado de operaciones y el destino de exportación se elige en el editor.
 
-Conservar las comprobaciones de instantánea que ya hace `AssistantDialog._apply` antes y después del trabajo, la invalidación al editar la instrucción y la reutilización de `self.prepared`. Mantener Ollama opcional y local. Probar planes con referencia ambigua, selección real, proyecto cambiado, asistente no disponible, operación inválida al final y cancelación. Nada se aplica a medias. Usar `tests/test_assistant.py` sin descargar modelos.
+El inicio en el montaje, el origen en el archivo y los fundidos se aplican a un segmento identificado por la selección o su número dentro de la pista. Si hay ambigüedad, el asistente pide precisión. El volumen sigue siendo de pista. La confirmación comprueba que el proyecto sigue siendo el revisado y reutiliza el borrador con IA. La cancelación y los errores impiden aplicar el plan al montaje. Ollama sigue siendo local y opcional.
 
 <a id="fase-e"></a>
 ## E. Herramientas de edición y publicidad
 
-**Todas son propuestas.** Hacer una función cada vez. Para cada opción visible exigir modelo, validación, control, vista previa, guardado si procede, exportación y prueba. No dejar botones que simulen resultados. B02 y B08 preceden a cambios de tiempo o esquema.
+Desarrollar cada función con modelo, validación, control, vista previa, guardado si procede, exportación y prueba. B02 y B08 preceden a cambios de tiempo o esquema.
 
-### [ ] E01 · Encuadre, orientación y fondo
+### [x] E01 · Encuadre, orientación y fondo
 
-En `sequence.py` crear ajustes inmutables de transformación con identidad por defecto. Empezar por rotación de 90° y volteos. Después recorte en coordenadas normalizadas, ajustar/rellenar, escala, desplazamiento, opacidad y color de fondo. En `composition.primary_tracks` aplicar a la imagen ya orientada por el decodificador, después recortar, transformar, escalar y colocar sobre el lienzo. No aplicar dos veces metadatos de rotación. Compartir geometría entre `Edit.dimensions`, monitor y salida. Exponer en `ui/clip_dialog.py` y restablecer por clip. Probar patrón de cuatro esquinas de colores, video de teléfono girado, foto vertical, lienzo 9:16 y 1:1. Comparar coordenadas en monitor, tramo y MP4.
+**Rotación y volteos implementados el 26 de diciembre de 2026.** En **Ajustes de clip** se puede girar un clip en pasos de 90° y voltearlo en los ejes de la imagen ya girada. **Restablecer imagen** recupera sus valores iniciales. El decodificador aplica primero la orientación del archivo. El monitor, los tramos y la exportación usan la misma composición. Con proporción **Original**, la orientación del primer clip define el lienzo. El formato `.mvs` usa la versión `24` al guardar cualquiera de estos ajustes.
 
-### [ ] E02 · Velocidad constante con sonido sincronizado
+**Recorte y encuadre implementados el 26 de diciembre de 2026.** En **Ajustes de clip**, **Recortar bordes** retira un porcentaje de cada lado antes de la rotación manual. **Ajustar** conserva toda la imagen recortada y **Rellenar** ocupa el lienzo con un recorte centrado. El diálogo incluye una vista previa del borrador y conserva el tamaño del lienzo. **Restablecer imagen** recupera el recorte de cero y el modo **Ajustar**. Los valores avanzados se guardan en `.mvs` versión `25`.
 
-Primero separar duración de origen y de montaje sin cambiar el resultado a velocidad 1. Auditar `VideoClip.duration`, `montage`, `_video_part`, `split_clips`, `_slice_clip`, `_frame_inputs`, `seek_timeline`, `update_timeline_cursor` y miniaturas. Para velocidad v positiva, tiempo de origen = inicio + tiempo local × v. El tramo reproducido dura (fin − inicio) / v. Mantener la foto con duración explícita.
+**Colocación y fondo implementados el 26 de diciembre de 2026.** En **Ajustes de clip → Colocación** se puede cambiar la escala, desplazar la imagen desde el centro y regular su opacidad. Los ajustes se aplican al encuadre del clip y se ven en el borrador antes de confirmar. **Lienzo → Fondo del lienzo** define el color visible en los márgenes o a través de la opacidad. Monitor, tramos, transiciones y MP4 comparten la composición. Los proyectos usan `.mvs` versión `26` si guardan una colocación avanzada o un fondo distinto del negro.
 
-Después permitir 0,5×, 1× y 2×, variar PTS antes de ajustar FPS y usar `atempo` en audio principal antes de limitar las muestras. Compartir con extracción de voz. Mostrar el nuevo fin del clip y avisar sobre otras pistas cuyos tiempos permanecen absolutos. Probar patrón con destello y pitido al segundo 1, localizar ambos a 2 s o 0,5 s según velocidad, dentro de un cuadro. Cubrir división, cruce, recorte, vista tardía, deshacer y reapertura.
+### [x] E02 · Velocidad constante con sonido sincronizado
+
+**Implementado el 26 de diciembre de 2026.** En **Imagen y transición… → Velocidad**, cada video admite **0,5×**, **1×** o **2×**. El diálogo muestra el nuevo fin y avisa que las otras pistas conservan sus tiempos. Las fotos usan la duración explícita. El inicio y fin del recorte siguen en segundos del archivo y el montaje usa la duración dividida por la velocidad. El guardado usa `.mvs` versión `27` cuando algún clip se aparta de 1×.
+
+La composición ajusta los tiempos de video antes de fijar los FPS y remuestrea el audio al mismo factor. Esto cambia el tono. Se eligió este método porque `atempo` adelantó el pitido sintético unos 56 ms a 0,5×, más de un fotograma a 30 FPS. El mismo reloj se usa en el monitor, los tramos, el MP4 y la extracción de voz. Los cortes, las transiciones y el acceso al archivo original convierten entre tiempo de montaje y tiempo de origen.
 
 ### [ ] E03 · Congelar e invertir de forma acotada
 

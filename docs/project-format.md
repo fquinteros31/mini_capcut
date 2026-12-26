@@ -1,6 +1,6 @@
 # Formato de proyecto `.mvs`
 
-El documento usa JSON UTF-8 con `format` igual a `mi-video-studio`. El editor abre las versiones 1 a 23 y guarda en la mínima que representa el proyecto.
+El documento usa JSON UTF-8 con `format` igual a `mi-video-studio`. El editor abre las versiones 1 a 27 y guarda en la mínima que representa el proyecto.
 
 | Versión | Datos incorporados |
 | --- | --- |
@@ -27,6 +27,10 @@ El documento usa JSON UTF-8 con `format` igual a `mi-video-studio`. El editor ab
 | 21 | Animación de rebote de escala para subtítulos. |
 | 22 | Desplazamiento vertical de entrada de subtítulos. |
 | 23 | Animación de escritura de subtítulos. |
+| 24 | Rotación y volteo por clip de video principal. |
+| 25 | Recorte por bordes y modo de ajuste al lienzo por clip. |
+| 26 | Escala, desplazamiento y opacidad por clip. Color de fondo del lienzo. |
+| 27 | Velocidad constante del clip de video. |
 
 | Campo | Contenido |
 | --- | --- |
@@ -37,9 +41,14 @@ El documento usa JSON UTF-8 con `format` igual a `mi-video-studio`. El editor ab
 | `edit.base` | Índice en `media` del primer clip de video, desde cero. |
 | `edit.start`, `edit.end` | Intervalo del primer clip en segundos de su archivo de origen. |
 | `edit.following_clips` | Lista ordenada de los clips siguientes. Cada clip tiene índice `media`, `start`, `end` y `volume`. Opcional desde la versión `2`. |
+| `speed` | Velocidad del primer clip dentro de `edit` o de cada clip en `edit.following_clips`. Desde la versión `27` admite `0.5`, `1` o `2`. Se omite a `1×`. `start` y `end` siguen en segundos del origen. La duración de montaje antes de redondear a fotogramas es `(end - start) / speed`. Las fotos conservan su duración explícita y usan `1×`. |
 | `look` | Ajustes opcionales del primer clip dentro de `edit` y de cada clip en `edit.following_clips`. Valores en porcentaje para `brightness` de −50 a 50, `contrast` de 25 a 200 y `saturation` de 0 a 200. Por defecto 0, 100 y 100. Disponible desde la versión `4`. |
+| `transform` | Objeto opcional desde la versión `24`, en `edit` para el primer clip o en cada clip de `edit.following_clips`. `rotation` admite `0`, `90`, `180` o `270` grados en sentido horario. Los booleanos `flip_horizontal` y `flip_vertical` se aplican después de girar la imagen que entrega el decodificador. Los valores predeterminados son `0`, `false` y `false`. Se omite el objeto si todos tienen su valor predeterminado. Con proporción **Original**, el lienzo sigue la orientación del primer clip. |
+| Encuadre de `transform` | Desde la versión `25`, `crop_left`, `crop_top`, `crop_right` y `crop_bottom` son enteros de `0` a `99`. Miden el porcentaje retirado de cada borde antes de la rotación manual. La suma de los bordes opuestos debe ser menor que `100`. `fit_mode` admite `fit` para mostrar todo el recorte y `fill` para cubrir el lienzo con un recorte centrado. Se omiten los valores predeterminados `0` y `fit`. El encuadre conserva las dimensiones del lienzo. |
+| Colocación de `transform` | Desde la versión `26`, `scale` es un entero de `25` a `200` y `opacity` de `0` a `100`, ambos en porcentaje. `offset_x` y `offset_y` son enteros de `−100` a `100` y desplazan desde el centro en porcentaje del ancho o de la altura del lienzo. Los valores positivos desplazan hacia la derecha y hacia abajo. Se omiten los valores predeterminados `100`, `100`, `0` y `0`, respectivamente. |
 | `transition` | Transición opcional del clip al siguiente. Contiene `kind` (`fade`, `fadeblack`, `wipeleft` o `wiperight`) y la duración solicitada en `seconds`. Se guarda junto a `look`. Disponible desde la versión `4`. |
 | `edit.aspect`, `edit.edge`, `edit.fps` | Proporción, resolución del lado corto y cuadros por segundo de salida. El lado corto `0` conserva el del origen. |
+| `edit.canvas_background` | Color de fondo RGB en formato `#RRGGBB`. Disponible desde la versión `26`. Se omite cuando el fondo es negro (`#000000`). |
 | `edit.volume`, `edit.style` | Porcentaje de volumen principal y nombre del estilo de subtítulos. |
 | `edit.style` personalizado | Objeto `CaptionStyle` con `name`, `base`, `font`, `size`, `color`, `outline`, `shadow`, `highlight` y `border`. Disponible desde la versión `11`. |
 | Disposición de `edit.style` | Campos opcionales desde la versión `16`. `background_color` es RGB hexadecimal y por defecto vale `#000000`. `background_opacity` y `text_opacity` van de `0` a `100` y por defecto valen `0` y `100`. `alignment` admite `left`, `center` (predeterminado) y `right`. `horizontal_position` mide el anclaje en porcentaje desde la izquierda. `0` conserva el anclaje automático de la alineación. `character_spacing` va de `−10` a `30` por ciento del tamaño de letra y vale `0` por defecto. Se omiten los valores predeterminados. |

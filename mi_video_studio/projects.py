@@ -9,17 +9,18 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from .audio_tracks import AudioPart, audio_items
+from .edit_settings import DEFAULT_CANVAS_BACKGROUND
 from .groups import clean_groups, groups
 from .media import Cancelled, Media, MediaError, protect_sources, publish_output
 from .overlay_geometry import OverlayLoop
 from .render import AudioClip, ChromaSettings, Edit, InvalidSource, Overlay
-from .sequence import ClipLook, Transition, VideoClip
+from .sequence import CLIP_FRAMING_DEFAULTS, CLIP_PLACEMENT_DEFAULTS, ClipLook, ClipTransform, Transition, VideoClip
 from .subtitles import (CAPTION_BOUNCE_DEFAULTS, CAPTION_FADE_DEFAULTS, CAPTION_LAYOUT_DEFAULTS, CAPTION_SLIDE_DEFAULTS,
                         CAPTION_TEXT_DEFAULTS, CAPTION_WRITING_DEFAULTS, CAPTION_ZOOM_DEFAULTS, CaptionStyle, Cue, Word)
 from .titles import DEFAULT_TITLE_DESIGN, Title
 
 FORMAT = "mi-video-studio"
-VERSION = 23
+VERSION = 27
 SUFFIX = ".mvs"
 MAX_MARKER_LABEL = 60
 FADE_PHASE_FIELDS = ("fade_in_phase", "fade_out_phase")
@@ -88,7 +89,15 @@ def save_project(path, project, *, overwrite=False, copied_paths=None, recovery_
         edit.validate(project=True)
     custom_style = edit.style.to_record() if edit and isinstance(edit.style, CaptionStyle) else None
     version = 1
-    if custom_style and CAPTION_WRITING_DEFAULTS.keys() & custom_style.keys():
+    if edit and any(clip.speed != 1 for clip in edit.clips):
+        version = 27
+    elif edit and (edit.canvas_background != DEFAULT_CANVAS_BACKGROUND or any(c.transform.has_placement for c in edit.clips)):
+        version = 26
+    elif edit and any(clip.transform.has_framing for clip in edit.clips):
+        version = 25
+    elif edit and any(clip.transform != ClipTransform() for clip in edit.clips):
+        version = 24
+    elif custom_style and CAPTION_WRITING_DEFAULTS.keys() & custom_style.keys():
         version = 23
     elif custom_style and CAPTION_SLIDE_DEFAULTS.keys() & custom_style.keys():
         version = 22
@@ -148,6 +157,8 @@ def save_project(path, project, *, overwrite=False, copied_paths=None, recovery_
             raise MediaError("La edición referencia un medio que no está en el proyecto.")
         composition = {key: getattr(edit, key) for key in ("start", "end", "aspect", "edge", "fps", "volume", "style")}
         composition["base"] = media_indices[edit.base.path]
+        if edit.canvas_background != DEFAULT_CANVAS_BACKGROUND:
+            composition["canvas_background"] = edit.canvas_background
         if custom_style is not None:
             composition["style"] = custom_style
         if edit.caption_height:
@@ -205,20 +216,38 @@ def _omit_empty_groups(value):
 
 def _save_clip_adjustments(clip):
     fields = {}
+    if clip.speed != 1:
+        fields["speed"] = clip.speed
     if clip.group_id:
         fields["group_id"] = clip.group_id
     if clip.look != ClipLook():
         fields["look"] = asdict(clip.look)
+    if clip.transform != ClipTransform():
+        transform = asdict(clip.transform)
+        for key, default in (CLIP_FRAMING_DEFAULTS | CLIP_PLACEMENT_DEFAULTS).items():
+            if transform[key] == default:
+                del transform[key]
+        fields["transform"] = transform
     if clip.transition is not None:
         fields["transition"] = asdict(clip.transition)
     return fields
 
 
-def _load_clip_adjustments(record):
+def _load_clip_adjustments(record, version):
     transition = record.get("transition")
     if transition is not None:
         _numeric_fields(transition, "seconds")
+    if version < 27 and "speed" in record:
+        raise ValueError("La velocidad de los clips requiere la versión 27 del proyecto.")
+    if version < 24 and "transform" in record:
+        raise ValueError("La orientación de clips requiere la versión 24 del proyecto.")
+    transform = record.get("transform", {})
+    if version < 26 and isinstance(transform, dict) and CLIP_PLACEMENT_DEFAULTS.keys() & transform.keys():
+        raise ValueError("La escala, la posición y la opacidad de clips requieren la versión 26 del proyecto.")
+    if version < 25 and isinstance(transform, dict) and CLIP_FRAMING_DEFAULTS.keys() & transform.keys():
+        raise ValueError("El recorte y el ajuste al lienzo requieren la versión 25 del proyecto.")
     return {"look": ClipLook(**record.get("look", {})),
+            "transform": ClipTransform(**transform),
             "transition": Transition(**transition) if transition is not None else None}
 
 
@@ -426,7 +455,7 @@ def _decode_edit(data, media, version):
         return media[index]
 
     def video_clip(value):
-        return VideoClip(**(value | {"media": by_index(value["media"])} | _load_clip_adjustments(value)))
+        return VideoClip(**(value | {"media": by_index(value["media"])} | _load_clip_adjustments(value, version)))
 
     def layer(value):
         if "loop" in value:
@@ -470,6 +499,8 @@ def _decode_edit(data, media, version):
 
     def decode(value):
         settings = value.copy()
+        if version < 26 and "canvas_background" in settings:
+            raise ValueError("El color de fondo del lienzo requiere la versión 26 del proyecto.")
         if isinstance(settings.get("style"), dict):
             if version < 23 and CAPTION_WRITING_DEFAULTS.keys() & settings["style"].keys():
                 raise ValueError("La escritura de subtítulos requiere la versión 23.")
@@ -491,7 +522,7 @@ def _decode_edit(data, media, version):
                                               settings["style"])
 
         def primary(record):
-            return by_index(record["base"]), _load_clip_adjustments(record)
+            return by_index(record["base"]), _load_clip_adjustments(record, version)
 
         base, adjustments = _decode_block("Clip 1 del video principal", primary, value)
         settings.update(adjustments)

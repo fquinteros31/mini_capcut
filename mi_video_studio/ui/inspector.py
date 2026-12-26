@@ -7,7 +7,8 @@ from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QCheckBox, QCo
                                QSizePolicy, QSpinBox, QTabWidget, QWidget)
 
 from ..media import MediaError
-from ..edit_settings import ASPECTS, EXPORT_EDGES, EXPORT_ENCODERS, EXPORT_FRAME_RATES, PREVIEW_EDGE, H264Encoder
+from ..edit_settings import (ASPECTS, DEFAULT_CANVAS_BACKGROUND, EXPORT_EDGES, EXPORT_ENCODERS, EXPORT_FRAME_RATES,
+                             PREVIEW_EDGE, H264Encoder)
 from ..overlay_geometry import OverlayLoop
 from ..render import DEFAULT_CHROMA, Edit
 from ..sequence import VideoClip
@@ -73,6 +74,10 @@ class Inspector(QTabWidget):
         self.clip_form = layout
         self.volume = percent(100, maximum=200)
         self.aspect = options((value, value) for value in ASPECTS)
+        self.background_color = QPushButton()
+        self.background_color.setAccessibleName("Color de fondo del lienzo")
+        self.set_background_color(DEFAULT_CANVAS_BACKGROUND)
+        self.background_color.clicked.connect(self._choose_background_color)
         self.edge = options([(0, "Original"), *((edge, f"{edge} px") for edge in EXPORT_EDGES)])
         self.edge.setCurrentIndex(2)
         self.fps = options((value, str(value)) for value in EXPORT_FRAME_RATES)
@@ -86,6 +91,7 @@ class Inspector(QTabWidget):
         layout.setRowVisible(self.fit_audio, False)
         for label, widget in (("Inicio del recorte", self.start), ("Fin del recorte", self.end),
                               ("Volumen del clip", self.volume), ("Relación de aspecto", self.aspect),
+                              ("Fondo del lienzo", self.background_color),
                               ("Lado corto", self.edge), ("FPS", self.fps), ("Codificador MP4", self.export_encoder),
                               ("Subtítulos", self.style)):
             layout.addRow(label, widget)
@@ -254,6 +260,18 @@ class Inspector(QTabWidget):
             with QSignalBlocker(field):
                 field.setCurrentIndex(field.findData(value))
         self.canvas_indices = tuple(field.currentIndex() for field in self.canvas_fields)
+        self.set_background_color(edit.canvas_background)
+
+    def set_background_color(self, color):
+        self.background_color.setText(color)
+        self.background_color.setStyleSheet(f"border-left: 16px solid {color}")
+
+    def _choose_background_color(self):
+        previous = self.background_color.text()
+        color = QColorDialog.getColor(QColor(previous), self, "Elegir fondo del lienzo")
+        if color.isValid() and color.name().upper() != previous.upper():
+            self.set_background_color(color.name().upper())
+            self.accepted_change.emit()
 
     def set_text_selection(self, title, cue, canvas_enabled):
         text = title or cue
@@ -512,6 +530,7 @@ class Inspector(QTabWidget):
         tracks = self.audio_tracks if tracks is None else tracks
         return Edit.from_clips(clips, aspect=self.aspect.currentData(),
                                edge=PREVIEW_EDGE if preview else self.edge.currentData(), fps=self.fps.currentData(),
+                               canvas_background=self.background_color.text(),
                                overlay=layers[0] if layers else None, extra_overlays=layers[1:],
                                cues=cues, style=self.style.currentData(), titles=titles, caption_height=self.caption_height,
                                sound=tracks[0] if tracks else None, extra_audio=tracks[1:])

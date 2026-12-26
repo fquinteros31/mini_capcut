@@ -12,10 +12,11 @@ from .sequence import montage
 
 def _video_part(span, start, end, fps):
     clip = span.clip
-    first = clip.start if start == span.start else clip.start + (start - span.start) / fps
-    last = clip.end if end == span.start + span.frames else clip.start + (end - span.start) / fps
-    first = min(first, clip.end - 1 / fps)
-    last = min(clip.end, max(last, first + 1 / fps))
+    first = clip.start if start == span.start else clip.source_time((start - span.start) / fps)
+    last = clip.end if end == span.start + span.frames else clip.source_time((end - span.start) / fps)
+    source_frame = clip.speed / fps
+    first = min(first, clip.end - source_frame)
+    last = min(clip.end, max(last, first + source_frame))
     return replace(clip, start=first, end=last)
 
 
