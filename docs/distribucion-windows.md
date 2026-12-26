@@ -1,6 +1,6 @@
 # Mi Video Studio para Windows
 
-Usa Windows 10 u 11 de 64 bits. El paquete incluye el intérprete y el motor local de IA. Si falta algún componente, aparece **Preparar Mi Video Studio**. Pulsa **Instalar pendientes**. **Abrir editor** se habilita al detectar FFmpeg, FFprobe, el motor de IA y los modelos Whisper Small, Whisper Base y PP-HumanSeg. Tras esa preparación, puedes editar y procesar medios sin conexión.
+Usa Windows 10 u 11 de 64 bits. El paquete incluye el intérprete y el motor local de IA. Si falta algún componente, aparece **Preparar Mi Video Studio**. Pulsa **Instalar pendientes**. **Abrir editor** se habilita al detectar FFmpeg, FFprobe, el motor de IA y los modelos Whisper Small, Whisper Base y PP-HumanSeg. Si FFmpeg y FFprobe están disponibles, **Abrir solo para editar** permite entrar sin modelos de IA y preparar los componentes más adelante desde **Componentes y dependencias**. Tras la preparación completa, puedes editar y procesar medios sin conexión.
 
 ## Instalador
 

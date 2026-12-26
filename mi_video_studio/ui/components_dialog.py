@@ -1,6 +1,6 @@
 from enum import IntEnum
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
 from ..ai_runtime import ai_available, packaged_worker
@@ -41,11 +41,12 @@ MODEL_ACTIONS = {action: (model, key, action == verify)
 
 
 class ComponentsDialog(QDialog):
-    def __init__(self, parent, tools, reports):
+    def __init__(self, parent, tools, reports, *, focus=None):
         super().__init__(parent)
         self.setWindowTitle("Componentes y dependencias")
         self.setMinimumWidth(565)
         self.resize(610, 625)
+        self.focus_model = focus
         outer = QVBoxLayout(self)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -108,6 +109,10 @@ class ComponentsDialog(QDialog):
             self.model_rows.append((model, key, description, verify_button, install_button))
         self.model_folders.changed.connect(self._models_changed)
         self._refresh_models()
+        if focus is not None:
+            target = next((description for model, _, description, _, _ in self.model_rows if model == focus), None)
+            if target is not None:
+                QTimer.singleShot(0, lambda: scroll.ensureWidgetVisible(target))
 
         closing = QHBoxLayout()
         closing.addStretch()

@@ -30,9 +30,11 @@ class SetupDialog(QDialog):
         self.jobs.finished.connect(self._finished)
         self.jobs.status.connect(self._show_status)
         self.exit_requested = False
+        self.basic_mode = False
         layout = QVBoxLayout(self)
         intro = QLabel("Instala los componentes pendientes para abrir el editor. "
-                       "Puedes reutilizar los archivos que ya tengas en este equipo.")
+                       "Puedes reutilizar los archivos que ya tengas en este equipo. "
+                       "Si FFmpeg y FFprobe funcionan, también puedes abrir solo para editar sin modelos de IA.")
         intro.setWordWrap(True)
         layout.addWidget(intro)
         self.checklist = QLabel()
@@ -57,6 +59,9 @@ class SetupDialog(QDialog):
         self.cancel_button = self._button(actions, "Cancelar instalación", self._cancel)
         actions.addStretch()
         self.install = self._button(actions, "Instalar pendientes", self._install_missing)
+        self.open_basic = self._button(actions, "Abrir solo para editar", self.accept_basic)
+        self.open_basic.setToolTip("Abre el editor con FFmpeg y las funciones de edición. "
+                                   "Las funciones de IA se habilitan al preparar sus componentes.")
         self.open_editor = self._button(actions, "Abrir editor", self.accept)
         self.open_editor.setObjectName("accent")
         layout.addLayout(actions)
@@ -85,13 +90,16 @@ class SetupDialog(QDialog):
         self.progress.setVisible(busy)
         self.cancel_button.setVisible(busy)
         self.open_editor.setEnabled(not busy and not pending)
+        self.open_basic.setEnabled(not busy and status["FFmpeg y FFprobe"])
         self.install.setEnabled(not busy and bool(pending) and not bundled_missing)
         if bundled_missing:
             self._show_status("Falta el motor incluido. Vuelve a instalar el programa o extrae el ZIP completo.")
         elif not busy:
             size = sum(file.size for model in REQUIRED_MODELS if not status[model.label] for file in model.files)
-            self._show_status(f"Modelos pendientes: hasta {size / 1_000_000:.0f} MB de descarga."
-                              if size else "")
+            message = f"Modelos pendientes: hasta {size / 1_000_000:.0f} MB de descarga." if size else ""
+            if pending and status["FFmpeg y FFprobe"]:
+                message = " ".join(filter(None, (message, "Puedes abrir solo para editar y preparar la IA más tarde.")))
+            self._show_status(message)
 
     def _select_ffmpeg(self):
         folder = QFileDialog.getExistingDirectory(self, "Carpeta de FFmpeg y FFprobe")
@@ -147,9 +155,21 @@ class SetupDialog(QDialog):
         tools = self.window._detect_tools()
         if self.jobs.cancel is None and all(component_status(tools).values()):
             self.window.tools = tools
+            self.basic_mode = False
             super().accept()
         else:
             self._refresh()
+
+    def accept_basic(self):
+        if self.jobs.cancel is not None:
+            return
+        tools = self.window._detect_tools()
+        if not component_status(tools)["FFmpeg y FFprobe"]:
+            self._refresh()
+            return
+        self.window.tools = tools
+        self.basic_mode = True
+        super().accept()
 
     def reject(self):
         if self.jobs.cancel is not None:

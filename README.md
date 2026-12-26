@@ -18,11 +18,11 @@ py -3.12 -m venv .venv
 
 En **Componentes y dependencias**, puedes descargar FFmpeg o seleccionar una carpeta que contenga `ffmpeg.exe` y `ffprobe.exe`. Para incorporar subtítulos al MP4, usa una compilación con `libass`. **Verificar** prueba codificación, decodificación y el filtro ASS cuando está disponible. La descarga usa la versión y el SHA-256 registrados en `mi_video_studio/components.py`.
 
-Cuando falta algún componente al abrir la aplicación, **Preparar Mi Video Studio** muestra los pendientes y habilita **Abrir editor** al detectarlos todos. La lista incluye FFmpeg y FFprobe, el motor local y los modelos Whisper Small, Whisper Base y PP-HumanSeg. Si tienes modelos guardados, usa **Abrir carpeta de modelos** para reutilizarlos y pulsa **Volver a comprobar**.
+Cuando falta algún componente al abrir la aplicación, **Preparar Mi Video Studio** muestra los pendientes y habilita **Abrir editor** al detectarlos todos. La lista incluye FFmpeg y FFprobe, el motor local y los modelos Whisper Small, Whisper Base y PP-HumanSeg. Si FFmpeg y FFprobe están disponibles, también puedes pulsar **Abrir solo para editar** para trabajar sin modelos de IA; la preparación completa sigue disponible en el mismo diálogo. Si tienes modelos guardados, usa **Abrir carpeta de modelos** para reutilizarlos y pulsa **Volver a comprobar**.
 
 **Reparar FFmpeg** valida la copia nueva antes de activarla y guarda la anterior como respaldo. **Verificar modelo** comprueba los archivos de Whisper o PP-HumanSeg con sus huellas locales sin descargar datos.
 
-Para las funciones de IA, prepara el entorno y descarga **Whisper Small** para transcripción o **PP-HumanSeg** para quitar fondos desde el mismo panel. **Whisper Base** también se puede elegir al transcribir o alinear. Después de preparar los componentes, el editor procesa los archivos sin conexión.
+Para las funciones de IA, prepara el entorno y descarga **Whisper Small** para transcripción o **PP-HumanSeg** para quitar fondos desde el mismo panel. **Whisper Base** también se puede elegir al transcribir o alinear. Después de preparar los componentes, el editor procesa los archivos sin conexión. Si abriste solo para editar, las acciones de IA muestran qué falta y permiten abrir **Componentes y dependencias** para descargar solo lo necesario; al terminar satisfactoriamente, la acción solicitada continúa.
 
 ## Edición básica
 

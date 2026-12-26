@@ -132,7 +132,7 @@ class MainWindow(QMainWindow):
         brand = QLabel(APP_NAME)
         brand.setObjectName("brand")
         self.project_menu = ProjectMenu(self)
-        self.components_button = button("Componentes y dependencias", self.components)
+        self.components_button = button("Componentes y dependencias", lambda: self.components())
         self.assistant_button = button("Asistente local", self.open_assistant)
         self.assistant_button.setToolTip("Prepara cambios con instrucciones en español")
         self.export_profiles = ExportProfiles(self)
@@ -2294,8 +2294,44 @@ class MainWindow(QMainWindow):
     def _ready_for_ai(self, model):
         if ai_available() and model.available():
             return True
-        QMessageBox.information(self, "Componentes de IA",
-                                f"Instala el entorno de IA y descarga {model.label} desde Componentes y dependencias.")
+        missing = []
+        if not ai_available():
+            missing.append("el entorno local de IA")
+        if not model.available():
+            missing.append(model.label)
+        box = QMessageBox(self)
+        box.setWindowTitle("Componentes de IA")
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setText(f"Falta preparar {' y '.join(missing)}.")
+        box.setInformativeText("Puedes seguir editando y exportando sin IA. "
+                               "Abre Componentes y dependencias para descargar solo lo que necesites.")
+        open_button = box.addButton("Abrir Componentes", QMessageBox.ButtonRole.AcceptRole)
+        cancel = box.addButton("Cancelar", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(open_button)
+        box.setEscapeButton(cancel)
+        box.exec()
+        chosen = box.clickedButton() is open_button
+        box.deleteLater()
+        if not chosen or self.jobs.cancel is not None:
+            return False
+        self.components(focus=model)
+        if self.jobs.cancel is not None:
+            from PySide6.QtCore import QEventLoop
+
+            loop = QEventLoop()
+
+            def done(*_args):
+                loop.quit()
+
+            self.jobs.finished.connect(done)
+            try:
+                if self.jobs.cancel is not None:
+                    loop.exec()
+            finally:
+                self.jobs.finished.disconnect(done)
+        if ai_available() and model.available():
+            return True
+        self.statusBar().showMessage("Aún faltan componentes de IA. Puedes editar y exportar sin ellos.", 7000)
         return False
 
     def speech(self, alignment, *, source=None, draft=None):
@@ -2646,13 +2682,13 @@ class MainWindow(QMainWindow):
             dialog.exec()
             dialog.deleteLater()
 
-    def components(self):
+    def components(self, focus=None):
         tools = self._detect_tools()
         if tools != self.tools:
             self.tools = tools
             self.component_reports.pop("ffmpeg", None)
             self._controls()
-        result = ComponentsDialog(self, self.tools, self.component_reports).exec()
+        result = ComponentsDialog(self, self.tools, self.component_reports, focus=focus).exec()
         if result == ComponentAction.SELECT_FFMPEG:
             folder = QFileDialog.getExistingDirectory(self, "Carpeta de FFmpeg y FFprobe")
             if folder:

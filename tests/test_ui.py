@@ -5999,7 +5999,7 @@ class InterfaceTests(QtWindowTestCase):
                 discard_and_close(window)
                 app.processEvents()
 
-    def test_startup_preparation_blocks_entry_and_installs_only_pending_models(self):
+    def test_startup_preparation_requires_all_components_for_full_editor_and_installs_pending_models(self):
         from PySide6.QtTest import QTest
         from PySide6.QtWidgets import QApplication, QDialog
 
@@ -6025,6 +6025,7 @@ class InterfaceTests(QtWindowTestCase):
                 setup = SetupDialog(window)
                 setup.show()
                 self.assertFalse(setup.open_editor.isEnabled())
+                self.assertTrue(setup.open_basic.isEnabled())
                 setup.accept()
                 self.assertEqual(setup.result(), QDialog.DialogCode.Rejected)
                 setup.install.click()
@@ -6035,6 +6036,216 @@ class InterfaceTests(QtWindowTestCase):
                 self.assertTrue(setup.open_editor.isEnabled())
                 setup.open_editor.click()
                 self.assertEqual(setup.result(), QDialog.DialogCode.Accepted)
+                self.assertFalse(setup.basic_mode)
+        finally:
+            discard_and_close(window)
+            app.processEvents()
+
+    def test_startup_helper_skips_setup_when_complete_and_reports_basic_entry(self):
+        from PySide6.QtWidgets import QApplication
+
+        from mi_video_studio import __main__ as entry
+        from mi_video_studio.ui.main_window import MainWindow
+        from mi_video_studio.ui.setup_dialog import REQUIRED_MODELS, SetupDialog
+
+        def status(ready):
+            return {"FFmpeg y FFprobe": ready, "Motor de IA local": ready,
+                    **{model.label: ready for model in REQUIRED_MODELS}}
+
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow()
+        try:
+            with patch("mi_video_studio.ui.setup_dialog.component_status", return_value=status(True)), \
+                    patch.object(SetupDialog, "exec", side_effect=AssertionError("No debe abrir la preparación")):
+                self.assertTrue(entry.startup(window))
+            with patch("mi_video_studio.ui.setup_dialog.component_status", return_value=status(False)), \
+                    patch.object(SetupDialog, "exec", return_value=0):
+                self.assertFalse(entry.startup(window))
+
+            def accept_basic(dialog):
+                dialog.window.tools = Tools(Path("ffmpeg.exe"), Path("ffprobe.exe"))
+                dialog.basic_mode = True
+                return 1
+
+            with patch("mi_video_studio.ui.setup_dialog.component_status", return_value=status(False)), \
+                    patch.object(SetupDialog, "exec", accept_basic):
+                self.assertTrue(entry.startup(window))
+            self.assertIn("sin funciones de IA", window.statusBar().currentMessage())
+        finally:
+            discard_and_close(window)
+            app.processEvents()
+
+    def test_startup_basic_mode_opens_without_network_and_keeps_assistant_available(self):
+        from PySide6.QtWidgets import QApplication, QDialog
+
+        from mi_video_studio.models import Model
+        from mi_video_studio.ui.assistant_dialog import AssistantDialog
+        from mi_video_studio.ui.main_window import MainWindow
+        from mi_video_studio.ui.setup_dialog import SetupDialog
+
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow()
+        fake_tools = Tools(Path("ffmpeg.exe"), Path("ffprobe.exe"))
+
+        def forbidden(*_args, **_kwargs):
+            raise AssertionError("El modo básico no debe descargar componentes")
+
+        try:
+            with patch("mi_video_studio.ui.setup_dialog.ai_available", return_value=False), \
+                    patch("mi_video_studio.ui.setup_dialog.install_ai", side_effect=forbidden), \
+                    patch("mi_video_studio.ui.setup_dialog.install_ffmpeg", side_effect=forbidden), \
+                    patch("mi_video_studio.ui.setup_dialog.install_model", side_effect=forbidden), \
+                    patch.object(Model, "available", return_value=False), \
+                    patch.object(window, "_detect_tools", return_value=fake_tools):
+                setup = SetupDialog(window)
+                setup.show()
+                self.assertTrue(setup.open_basic.isEnabled())
+                self.assertFalse(setup.open_editor.isEnabled())
+                self.assertIn("solo para editar", setup.status.text())
+                setup.open_basic.click()
+                self.assertEqual(setup.result(), QDialog.DialogCode.Accepted)
+                self.assertTrue(setup.basic_mode)
+                self.assertEqual(window.tools, fake_tools)
+            window._controls()
+            self.assertTrue(window.import_button.isEnabled())
+            self.assertTrue(window.components_button.isEnabled())
+            self.assertTrue(window.assistant_button.isEnabled())
+            self.assertTrue(window.ai_button.isEnabled())
+            with patch("mi_video_studio.ui.assistant_dialog.find_executable", return_value=None), \
+                    patch.object(AssistantDialog, "exec", return_value=0) as execute:
+                window.open_assistant()
+                execute.assert_called_once()
+        finally:
+            discard_and_close(window)
+            app.processEvents()
+
+    def test_startup_without_ffmpeg_keeps_basic_entry_disabled(self):
+        from PySide6.QtWidgets import QApplication, QDialog
+
+        from mi_video_studio.models import Model
+        from mi_video_studio.ui.main_window import MainWindow
+        from mi_video_studio.ui.setup_dialog import SetupDialog
+
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow()
+        try:
+            with patch("mi_video_studio.ui.setup_dialog.ai_available", return_value=False), \
+                    patch.object(Model, "available", return_value=False), \
+                    patch.object(window, "_detect_tools", return_value=None):
+                setup = SetupDialog(window)
+                setup.show()
+                self.assertFalse(setup.open_basic.isEnabled())
+                self.assertFalse(setup.open_editor.isEnabled())
+                setup.open_basic.click()
+                self.assertNotEqual(setup.result(), QDialog.DialogCode.Accepted)
+                setup.accept_basic()
+                self.assertNotEqual(setup.result(), QDialog.DialogCode.Accepted)
+                self.assertFalse(setup.basic_mode)
+                self.assertIsNone(window.tools)
+        finally:
+            discard_and_close(window)
+            app.processEvents()
+
+    def test_startup_cancel_installation_keeps_basic_entry_available(self):
+        from PySide6.QtWidgets import QApplication, QDialog
+
+        from mi_video_studio.media import Cancelled
+        from mi_video_studio.models import HUMAN, WHISPER_BASE, Model
+        from mi_video_studio.ui.main_window import MainWindow
+        from mi_video_studio.ui.setup_dialog import SetupDialog
+
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow()
+        pending = {WHISPER_BASE, HUMAN}
+        started = Event()
+        cancelled = []
+
+        def slow_install(model, cancel, progress):
+            started.set()
+            if not cancel.wait(5):
+                raise AssertionError("La prueba no canceló la descarga")
+            cancelled.append(model)
+            raise Cancelled("Instalación cancelada.")
+
+        try:
+            with patch("mi_video_studio.ui.setup_dialog.ai_available", return_value=True), \
+                    patch.object(window, "_detect_tools", return_value=Tools(Path("ffmpeg.exe"), Path("ffprobe.exe"))), \
+                    patch.object(Model, "available", lambda model: model not in pending), \
+                    patch("mi_video_studio.ui.setup_dialog.install_model", side_effect=slow_install):
+                setup = SetupDialog(window)
+                setup.show()
+                self.assertFalse(setup.open_editor.isEnabled())
+                self.assertTrue(setup.open_basic.isEnabled())
+                setup.install.click()
+                wait_until(started.is_set, timeout=5)
+                setup.cancel_button.click()
+                wait_until(lambda: setup.jobs.cancel is None, timeout=5)
+                self.assertEqual(cancelled, [WHISPER_BASE])
+                self.assertIn("cancelada", setup.status.text())
+                self.assertFalse(setup.open_editor.isEnabled())
+                self.assertTrue(setup.open_basic.isEnabled())
+                setup.open_basic.click()
+                self.assertEqual(setup.result(), QDialog.DialogCode.Accepted)
+                self.assertTrue(setup.basic_mode)
+        finally:
+            discard_and_close(window)
+            app.processEvents()
+
+    def test_ready_for_ai_opens_focused_components_and_resumes_after_repair(self):
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
+
+        from mi_video_studio.models import WHISPER, Model
+        from mi_video_studio.ui.components_dialog import ComponentsDialog
+        from mi_video_studio.ui.main_window import MainWindow
+
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow()
+        window.show()
+        ready = [False]
+        dialogs = []
+
+        def available(model):
+            return ready[0] if model is WHISPER else False
+
+        def location(model):
+            return Path("modelo-whisper-de-prueba") if model is WHISPER else None
+
+        def repair(model, cancel, progress):
+            self.assertIs(model, WHISPER)
+            ready[0] = True
+            progress(100)
+            return "Whisper Small"
+
+        def click_message():
+            box = app.activeModalWidget()
+            self.assertIsInstance(box, QMessageBox)
+            buttons = {button.text(): button for button in box.buttons()}
+            self.assertIn("Abrir Componentes", buttons)
+            QTimer.singleShot(30, click_components)
+            buttons["Abrir Componentes"].click()
+
+        def click_components():
+            dialog = app.activeModalWidget()
+            self.assertIsInstance(dialog, ComponentsDialog)
+            dialogs.append(dialog)
+            self.assertIs(dialog.focus_model, WHISPER)
+            action = next(button for button in dialog.findChildren(QPushButton)
+                          if button.text().startswith("Reparar modelo"))
+            action.click()
+
+        try:
+            with patch("mi_video_studio.ui.main_window.ai_available", return_value=True), \
+                    patch("mi_video_studio.ui.components_dialog.ai_available", return_value=True), \
+                    patch("mi_video_studio.ui.main_window.install_model", side_effect=repair) as install, \
+                    patch.object(window, "_detect_tools", return_value=Tools(Path("ffmpeg.exe"), Path("ffprobe.exe"))), \
+                    patch.object(Model, "available", available), \
+                    patch.object(Model, "available_directory", location):
+                QTimer.singleShot(0, click_message)
+                self.assertTrue(window._ready_for_ai(WHISPER))
+                install.assert_called_once()
+                self.assertEqual(dialogs[0].focus_model, WHISPER)
+                self.assertEqual(window.component_reports["whisper"], "Whisper Small verificado y disponible.")
         finally:
             discard_and_close(window)
             app.processEvents()
