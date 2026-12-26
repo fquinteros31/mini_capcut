@@ -4,7 +4,7 @@ Revisión del código fuente local del 14 de diciembre de 2026. El código revis
 
 ## Cómo empezar
 
-**A01–A08, B01–B08, C01–C07, D01–D07, E01–E10 y F01 implementadas. Quedan pendientes la evaluación visual en movimiento de D04 y la validación con voz chilena de D05. Siguiente entrega → F02, decisión de producto sobre editar sin modelos de IA.**
+**A01–A08, B01–B08, C01–C07, D01–D07, E01–E10 y F01 implementadas; F02 decidida. Quedan pendientes la evaluación visual en movimiento de D04 y la validación con voz chilena de D05. Siguiente entrega → F03, inventario de componentes y reparación verificable.**
 
 **Ajustes solicitados antes de continuar D03.** La biblioteca del proyecto permite quitar un medio en uso con confirmación y Deshacer. Los menús de medios y bloques ofrecen el acceso al recorte de personas y al chroma verde. El menú de la fila de una capa permite quitar esa capa. Una superposición añadida al final se coloca antes para que quede visible. El monitor refresca el montaje al salir del lienzo y al mover el cabezal. La línea de tiempo tiene reproducción y pausa de la edición. El atajo Esc actúa también con la ventana de video en pantalla completa. Estos ajustes amplían C02, C03 y C04 y aprovechan el chroma de D03. D04 conserva las mejoras de calidad del recorte.
 
@@ -450,11 +450,9 @@ Pasaron 60 pruebas dirigidas: tres nuevas de lote para dos perfiles del mismo pr
 
 Pasaron 18 pruebas dirigidas: dos nuevas de limpieza temporal, dos nuevas de interfaz para aislamiento de configuración y reintento de sesiones, dos del asistente con la nueva base y regresiones de cierre, recuperación, autoguardado, vista rápida, tramo, perfiles de marca, biblioteca y memes. Se ejecutaron dos ventanas seguidas en la misma sesión, se esperó el intervalo de autoguardado sin que reapareciera la recuperación y se comprobaron intactos `settings.ini`, recientes, biblioteca y recuperaciones ajenas. Se retiraron los temporales de cada ejecución. Quedan pendientes la regresión completa, una ventana física y probar un bloqueo real de archivo en otro Windows.
 
-### [ ] F02 · Decidir si se permite editar sin modelos de IA
+### [x] F02 · Decidir si se permite editar sin modelos de IA
 
-**Decisión de producto, no defecto.** `__main__.py` y `ui/setup_dialog.py` exigen actualmente FFmpeg, motor de IA, Whisper Small, Base y PP-HumanSeg. `README.md` y `test_startup_preparation_blocks_entry_and_installs_only_pending_models` lo establecen explícitamente. Conservar esta regla salvo petición de cambiarla.
-
-Si se aprueba el modo básico, añadir «Abrir solo para editar» cuando FFmpeg y FFprobe funcionen, conservando la preparación completa. En `MainWindow._ready_for_ai` ofrecer abrir Componentes en el modelo necesario. Permitir descargar solo lo elegido y volver al flujo original. No exigir Ollama. Probar inicio completo, inicio básico sin red, asistente ausente, FFmpeg ausente, instalación cancelada y reparación. Actualizar las expectativas de arranque solo después de aprobar el cambio.
+**Decidida el 26 de diciembre de 2026 sin cambios de comportamiento.** Se conserva la preparación completa: `__main__.py` y `ui/setup_dialog.py` siguen exigiendo FFmpeg, motor de IA, Whisper Small, Base y PP-HumanSeg antes de abrir el editor. No se aprueba el modo básico «Abrir solo para editar» ni se añade descarga selectiva desde el arranque. La prueba existente `test_startup_preparation_blocks_entry_and_installs_only_pending_models` pasó con la base Qt aislada de F01. Si en el futuro se aprueba el modo básico, se deberán cubrir inicio sin red, asistente ausente, FFmpeg ausente, cancelación y reparación antes de cambiar las expectativas de arranque.
 
 ### [ ] F03 · Inventario de componentes y reparación verificable
 
