@@ -46,6 +46,7 @@ class Inspector(QTabWidget):
     validation_failed = Signal(str)
     accepted_change = Signal()
     title_changed = Signal(str, int)
+    audio_stream_changed = Signal(int)
 
     def __init__(self, changed, remove_layer, remove_audio, select_layer, reorder_layer):
         super().__init__()
@@ -117,6 +118,13 @@ class Inspector(QTabWidget):
                               ("FPS", self.fps), ("Codificador MP4", self.export_encoder),
                               ("Subtítulos", self.style)):
             layout.addRow(label, widget)
+        self.clip_audio_stream = QComboBox()
+        self.clip_audio_stream.setToolTip("Elige el flujo de audio de este medio para todo el proyecto.")
+        self.clip_audio_stream.setAccessibleName("Flujo de audio del clip principal")
+        self.clip_audio_stream.currentIndexChanged.connect(
+            lambda _index: self._audio_stream_changed(self.clip_audio_stream))
+        layout.addRow("Flujo de audio", self.clip_audio_stream)
+        layout.setRowVisible(self.clip_audio_stream, False)
         self.clip_adjustments = QPushButton("Imagen y transición…")
         layout.addRow(self.clip_adjustments)
         self._add_scroll_tab(composition, "Lienzo")
@@ -174,13 +182,21 @@ class Inspector(QTabWidget):
             field.valueChanged.connect(lambda value, key=name: self._adjust_chroma(**{key: value}))
         self.chroma_reset = QPushButton("Restablecer chroma")
         self.chroma_reset.clicked.connect(lambda: self._update_layer("chroma_settings", None))
+        self.layer_audio_stream = QComboBox()
+        self.layer_audio_stream.setToolTip("Elige el flujo de audio de este medio para todo el proyecto.")
+        self.layer_audio_stream.setAccessibleName("Flujo de audio de la capa")
+        self.layer_audio_stream.currentIndexChanged.connect(
+            lambda _index: self._audio_stream_changed(self.layer_audio_stream))
         remove = QPushButton("Quitar superposición")
         remove.clicked.connect(remove_layer)
+        self.layer_form = form
         form.addRow("Capa", self.layer_selector)
         for label, widget in (("Aparición", self.layer_start), ("Duración", self.layer_duration),
                               ("Tamaño", self.scale), ("Posición horizontal", self.x), ("Posición vertical", self.y),
                               ("Opacidad", self.opacity), ("Volumen de capa", self.layer_volume)):
             form.addRow(label, widget)
+        form.addRow("Flujo de audio", self.layer_audio_stream)
+        form.setRowVisible(self.layer_audio_stream, False)
         form.addRow(self.layer_loop)
         self.loop_options = QWidget()
         loop_form = QFormLayout(self.loop_options)
@@ -228,12 +244,20 @@ class Inspector(QTabWidget):
         self.sound_volume = percent(100, maximum=200)
         self.fade_in = seconds()
         self.fade_out = seconds()
+        self.track_audio_stream = QComboBox()
+        self.track_audio_stream.setToolTip("Elige el flujo de audio de este medio para todo el proyecto.")
+        self.track_audio_stream.setAccessibleName("Flujo de audio de la pista")
+        self.track_audio_stream.currentIndexChanged.connect(
+            lambda _index: self._audio_stream_changed(self.track_audio_stream))
         audio_form.addRow("Pista", self.audio_selector)
         audio_form.addRow(self.sound_name)
         for label, widget in (("Aparición", self.sound_start), ("Inicio en el archivo", self.sound_source_start),
                               ("Duración", self.sound_duration), ("Volumen", self.sound_volume),
                               ("Fundido de entrada", self.fade_in), ("Fundido de salida", self.fade_out)):
             audio_form.addRow(label, widget)
+        self.audio_form = audio_form
+        audio_form.addRow("Flujo de audio", self.track_audio_stream)
+        audio_form.setRowVisible(self.track_audio_stream, False)
         remove_sound = QPushButton("Quitar clip de audio")
         remove_sound.clicked.connect(lambda: remove_audio())
         audio_form.addRow(remove_sound)
@@ -415,6 +439,39 @@ class Inspector(QTabWidget):
         if event.type() in (QEvent.Type.StyleChange, QEvent.Type.FontChange, QEvent.Type.Polish):
             self._fit_scroll_controls()
 
+    def _audio_stream_changed(self, combo):
+        value = combo.currentData()
+        if type(value) is int:
+            self.audio_stream_changed.emit(value)
+
+    def _fill_audio_stream(self, form, combo, media):
+        streams = media.audio_streams if media is not None and media.has_audio else 0
+        visible = streams > 1
+        with QSignalBlocker(combo):
+            combo.clear()
+            for index in range(streams):
+                combo.addItem(f"Audio {index + 1} de {streams}", index)
+            if streams:
+                combo.setCurrentIndex(max(0, combo.findData(media.audio_index)))
+            combo.setEnabled(visible)
+        form.setRowVisible(combo, visible)
+        if visible:
+            self._fit_scroll_controls()
+
+    def _hide_audio_stream(self, form, combo):
+        with QSignalBlocker(combo):
+            combo.clear()
+        combo.setEnabled(False)
+        form.setRowVisible(combo, False)
+
+    def sync_audio_streams(self):
+        self._fill_audio_stream(self.clip_form, self.clip_audio_stream,
+                                self.clips[self.clip_index].media if self.clips else None)
+        self._fill_audio_stream(self.layer_form, self.layer_audio_stream,
+                                self.layers[self.layer_index].media if self.layers else None)
+        self._fill_audio_stream(self.audio_form, self.track_audio_stream,
+                                self.sound if self.audio_tracks else None)
+
     def valid_clips(self, clips):
         return self._valid(self.snapshot((), clips=clips))
 
@@ -429,11 +486,13 @@ class Inspector(QTabWidget):
             self.select_clip(selected)
         else:
             self.clip_name.clear()
+            self._hide_audio_stream(self.clip_form, self.clip_audio_stream)
 
     def select_clip(self, index):
         self.clip_index = index
         clip = self.clips[index]
         self.clip_name.setText(f"Clip {index + 1} de {len(self.clips)} · {clip.media.path.name}")
+        self._fill_audio_stream(self.clip_form, self.clip_audio_stream, clip.media)
         still = clip.media.still
         self.clip_form.setRowVisible(self.photo_duration, still)
         self.clip_form.setRowVisible(self.fit_audio, still and len(self.clips) == 1)
@@ -485,14 +544,17 @@ class Inspector(QTabWidget):
         self.setTabEnabled(1, bool(self.layers))
         if self.layers:
             self.select_layer(min(selected, len(self.layers) - 1))
-        elif self.currentIndex() == 1:
-            self.setCurrentIndex(0)
+        else:
+            self._hide_audio_stream(self.layer_form, self.layer_audio_stream)
+            if self.currentIndex() == 1:
+                self.setCurrentIndex(0)
 
     def select_layer(self, index):
         self.layer_index = index
         with QSignalBlocker(self.layer_selector):
             self.layer_selector.setCurrentIndex(index)
         layer = self.layers[index]
+        self._fill_audio_stream(self.layer_form, self.layer_audio_stream, layer.media)
         for name, widget in self.layer_fields:
             with QSignalBlocker(widget):
                 if name == "chroma":
@@ -632,14 +694,17 @@ class Inspector(QTabWidget):
         self.setTabEnabled(2, bool(self.audio_tracks))
         if self.audio_tracks:
             self.select_audio(min(selected, len(self.audio_tracks) - 1), part)
-        elif self.currentIndex() == 2:
-            self.setCurrentIndex(0)
+        else:
+            self._hide_audio_stream(self.audio_form, self.track_audio_stream)
+            if self.currentIndex() == 2:
+                self.setCurrentIndex(0)
 
     def select_audio(self, index, part=0):
         self.audio_index = index
         track = self.audio_tracks[index]
         self.audio_part_index = min(part, len(track.clips) - 1)
         sound = track.clips[self.audio_part_index]
+        self._fill_audio_stream(self.audio_form, self.track_audio_stream, sound.media)
         with QSignalBlocker(self.audio_selector):
             self.audio_selector.setCurrentIndex(index)
         self.sound_name.setText(sound.media.path.name)

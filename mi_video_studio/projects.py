@@ -4,7 +4,7 @@ import json
 import math
 import os
 import stat
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -20,7 +20,7 @@ from .subtitles import (CAPTION_BOUNCE_DEFAULTS, CAPTION_FADE_DEFAULTS, CAPTION_
 from .titles import DEFAULT_TITLE_DESIGN, Title
 
 FORMAT = "mi-video-studio"
-VERSION = 34
+VERSION = 35
 SUFFIX = ".mvs"
 MAX_MARKER_LABEL = 60
 FADE_PHASE_FIELDS = ("fade_in_phase", "fade_out_phase")
@@ -78,6 +78,37 @@ def referenced_paths(edit):
         sound.media.path for _, _, sound in audio_items(edit.audio_tracks)}
 
 
+def replace_media(project, replacement):
+    """Sustituye un medio del proyecto y todas sus referencias conservando el montaje."""
+    if not isinstance(replacement, Media):
+        raise MediaError("El medio actualizado no es válido.")
+    if not any(media.path == replacement.path for media in project.media):
+        raise MediaError("El medio no pertenece al proyecto.")
+    path = replacement.path
+    media = tuple(replacement if item.path == path else item for item in project.media)
+    edit = project.edit
+    if edit is not None:
+        def clip(value):
+            return replace(value, media=replacement) if value.media.path == path else value
+
+        def layer(value):
+            return replace(value, media=replacement) if value.media.path == path else value
+
+        def part(value):
+            return replace(value, media=replacement) if value.media.path == path else value
+
+        def track(value):
+            clips = value.clips
+            if not any(item.media.path == path for item in clips):
+                return value
+            return value.with_clips(tuple(part(item) for item in clips))
+
+        edit = edit.with_clips(tuple(clip(value) for value in edit.clips))
+        edit = edit.with_overlays(tuple(layer(value) for value in edit.overlays))
+        edit = edit.with_audio_tracks(tuple(track(value) for value in edit.audio_tracks))
+    return replace(project, media=media, edit=edit)
+
+
 def save_project(path, project, *, overwrite=False, copied_paths=None, recovery_name=None):
     target = Path(path).resolve()
     if target.suffix.lower() != SUFFIX:
@@ -87,9 +118,15 @@ def save_project(path, project, *, overwrite=False, copied_paths=None, recovery_
     edit = clean_groups(project.edit) if project.edit else None
     if edit is not None and recovery_name is None:
         edit.validate(project=True)
+    audio_indices = [media.audio_index for media in project.media]
+    if any(type(media.audio_index) is not int or media.audio_index < 0
+           or media.audio_index >= max(1, media.audio_streams) for media in project.media):
+        raise MediaError("El flujo de audio seleccionado no es válido.")
     custom_style = edit.style.to_record() if edit and isinstance(edit.style, CaptionStyle) else None
     version = 1
-    if edit and (edit.custom_width or edit.custom_height):
+    if any(audio_indices):
+        version = 35
+    elif edit and (edit.custom_width or edit.custom_height):
         version = 34
     elif edit and edit.ducking is not None:
         version = 33
@@ -164,6 +201,8 @@ def save_project(path, project, *, overwrite=False, copied_paths=None, recovery_
     record = {"recovery_name": recovery_name[:160]} if recovery_name else {}
     record.update(format=FORMAT, version=version, media=[location(media.path) for media in project.media],
                   edit=None, sources=[location(source) for source in project.sources if source not in media_indices])
+    if any(audio_indices):
+        record["media_audio"] = audio_indices
     if project.markers:
         record["markers"] = [asdict(marker) for marker in _ordered_markers(project.markers)]
     if edit:
@@ -328,6 +367,14 @@ def _read_manifest(target):
             placeholder = Media(Path(), 0, 0, 0, 0, False)
             _decode_edit(edit, (placeholder,) * len(data["media"]), data["version"]).validate(
                 project=True, check_media=False)
+        audio = data.get("media_audio")
+        if audio is None:
+            audio_indices = (0,) * len(data["media"])
+        elif (data["version"] < 35 or not isinstance(audio, list) or len(audio) != len(data["media"])
+              or not all(type(value) is int and value >= 0 for value in audio)):
+            raise MediaError("La selección de flujos de audio requiere la versión 35 del proyecto.")
+        else:
+            audio_indices = tuple(audio)
         markers = data.get("markers", [])
         if not isinstance(markers, list) or (markers and data["version"] < 9):
             raise MediaError("La lista de marcadores no es válida.")
@@ -340,7 +387,7 @@ def _read_manifest(target):
             raise MediaError("Una ruta de medios del proyecto no es válida.") from error
         if len(paths) != len(set(paths)):
             raise MediaError("La lista de medios del proyecto contiene rutas duplicadas.")
-        return paths, auxiliary, edit, markers, data["version"]
+        return paths, auxiliary, edit, markers, data["version"], audio_indices
     except (TypeError, ValueError, KeyError, RecursionError) as error:
         raise MediaError("El archivo no contiene un proyecto Mi Video Studio válido.") from error
 
@@ -372,7 +419,7 @@ class MediaRequirements:
 
 def find_relinked_media(project, folder, missing, replacements, tools, cancel, progress):
     """Propone homónimos compatibles para los medios que usa el manifiesto."""
-    paths, _, data, _, version = _read_manifest(Path(project).resolve(strict=True))
+    paths, _, data, _, version, _ = _read_manifest(Path(project).resolve(strict=True))
     missing = set(missing)
     originals = tuple(path for path in paths if path in missing)
     required = {path: MediaRequirements() for path in paths}
@@ -431,7 +478,7 @@ def find_relinked_media(project, folder, missing, replacements, tools, cancel, p
 
 
 def load_project(path, tools, cancel, progress, replacements=None, *, probe=None):
-    paths, auxiliary, data, markers, version = _read_manifest(Path(path).resolve(strict=True))
+    paths, auxiliary, data, markers, version, audio_indices = _read_manifest(Path(path).resolve(strict=True))
     replacements = replacements or {}
     relocated = tuple(Path(replacements.get(path, path)).resolve() for path in paths)
     missing = [original for original, resolved in zip(paths, relocated) if not resolved.is_file()]
@@ -445,7 +492,10 @@ def load_project(path, tools, cancel, progress, replacements=None, *, probe=None
             raise Cancelled("Apertura cancelada.")
         try:
             inspect = tools.probe if probe is None else probe
-            media.append(inspect(source, cancel))
+            if audio_indices[index - 1]:
+                media.append(inspect(source, cancel, audio_index=audio_indices[index - 1]))
+            else:
+                media.append(inspect(source, cancel))
         except Cancelled:
             raise
         except (MediaError, OSError, ValueError) as error:

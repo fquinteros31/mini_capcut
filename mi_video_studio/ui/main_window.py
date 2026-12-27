@@ -29,7 +29,7 @@ from ..media import Cancelled, MediaError, Tools, components_root, protect_sourc
 from ..models import HUMAN, check_model, install_model
 from ..overlay_geometry import overlay_at, overlay_span
 from ..png_sequence import export_png_sequence
-from ..projects import Project, referenced_paths
+from ..projects import Project, referenced_paths, replace_media
 from ..render import AudioClip, H264Encoder, Overlay, caption_frame_time, export_mp4, frame_time
 from ..sequence import ClipLook, ClipTransform, VideoClip, clip_at, montage, prepare_video_replacement, reorder_group, split_clips
 from ..subtitles import CaptionStyle, format_time
@@ -243,6 +243,7 @@ class MainWindow(QMainWindow):
         self.preview.photo.idle.connect(self._canvas_idle)
         self.preview.photo_seek.connect(self._seek_photo)
         self.inspector = Inspector(self.edit_changed, self.clear_layer, self.clear_sound, self.select_layer, self.reorder_layer)
+        self.inspector.audio_stream_changed.connect(self._change_audio_stream)
         self.inspector.fit_audio.clicked.connect(self.fit_photo_to_audio)
         encoder = self.inspector.export_encoder
         encoder.setCurrentIndex(max(0, encoder.findData(self.settings.value("export_encoder", "", str))))
@@ -1714,6 +1715,66 @@ class MainWindow(QMainWindow):
             self.timeline.select_item(("audio", audio_index(self.inspector.audio_tracks, index,
                                                            self.inspector.audio_part_index)))
             self._clip_controls()
+
+    def _inspected_media(self):
+        tab = self.inspector.currentIndex()
+        if tab == 0 and self.inspector.clips:
+            return self.inspector.clips[self.inspector.clip_index].media
+        if tab == 1 and self.inspector.layers:
+            return self.inspector.layers[self.inspector.layer_index].media
+        if tab == 2 and self.inspector.audio_tracks:
+            return self.inspector.sound
+        return None
+
+    def _change_audio_stream(self, index):
+        media = self._inspected_media()
+        if (self.jobs.cancel is not None or media is None or type(index) is not int
+                or index == media.audio_index or not 0 <= index < media.audio_streams):
+            self.inspector.sync_audio_streams()
+            return
+        tools = self.tools
+        if tools is None:
+            self.inspector.sync_audio_streams()
+            self.statusBar().showMessage("Configura FFmpeg para cambiar el flujo de audio.", 4500)
+            return
+        path = media.path
+        target_index = index
+        tab = self.inspector.currentIndex()
+        selected_clip = self.inspector.clip_index
+        selected_layer = self.inspector.layer_index
+        selected_audio = self.inspector.audio_index
+        selected_part = self.inspector.audio_part_index
+
+        def probe_stream(cancel, _progress):
+            return tools.probe(path, cancel, audio_index=target_index)
+
+        def apply_stream(replacement):
+            current = self.project_snapshot()
+            if not any(item.path == path for item in current.media):
+                self.inspector.sync_audio_streams()
+                return
+            updated = replace_media(current, replacement)
+            position = self.timeline.time
+            self.project_menu.record_history()
+            self.restore_project(updated, keep_timeline_view=True)
+            if updated.edit is not None:
+                if tab == 2 and updated.edit.audio_tracks:
+                    self.select_audio(min(selected_audio, len(updated.edit.audio_tracks) - 1), selected_part)
+                elif tab == 1 and updated.edit.overlays:
+                    layer = min(selected_layer, len(updated.edit.overlays) - 1)
+                    self.inspector.set_layers(updated.edit.overlays, layer)
+                    self.select_layer(layer)
+                elif updated.edit.clips:
+                    self.select_clip(min(selected_clip, len(updated.edit.clips) - 1))
+                self.seek_timeline(min(position, updated.edit.duration), exact=True)
+            self.statusBar().showMessage(
+                f"Flujo de audio {target_index + 1} de {replacement.audio_streams} aplicado a {path.name}. ", 5500)
+
+        def reset_stream(_result=None):
+            self.inspector.sync_audio_streams()
+
+        self.run_job("Comprobando flujo de audio…", probe_stream, apply_stream,
+                     on_error=reset_stream, on_discard=reset_stream)
 
     def audio_control(self, index, action):
         tracks = self.inspector.audio_tracks

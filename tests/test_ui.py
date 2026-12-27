@@ -6781,6 +6781,73 @@ class InterfaceTests(QtWindowTestCase):
                 dialog.reject()
                 app.processEvents()
 
+    def test_multistream_audio_selector_applies_to_project_and_persists_version_35(self):
+        import json
+        from PySide6.QtWidgets import QApplication
+        from mi_video_studio.projects import load_project, save_project
+        from mi_video_studio.ui.main_window import MainWindow
+        from mi_video_studio.ui.theme import STYLESHEET
+
+        app = QApplication.instance() or QApplication([])
+        tools = Tools.detect()
+        with TemporaryDirectory(prefix="mvs-selector-flujos-") as directory:
+            root = Path(directory).resolve()
+            multi = root / "dos-flujos.mkv"
+            capture([tools.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=blue:s=160x90:r=30:d=2",
+                     "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2",
+                     "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=2",
+                     "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                     "-c:a", "pcm_s16le", "-shortest", multi])
+            window = MainWindow()
+            window.setStyleSheet(STYLESHEET)
+            window.project_menu.checkpoints = root / "recovery"
+            window.project_menu.checkpoint = root / "recovery" / "flujos.mvs"
+            window.show()
+            try:
+                window.import_media([multi])
+                wait_until(lambda: window.jobs.cancel is None and bool(window.inspector.clips), timeout=15)
+                clip_stream = window.inspector.clip_audio_stream
+                self.assertFalse(clip_stream.isHidden())
+                self.assertEqual([clip_stream.itemText(index) for index in range(clip_stream.count())],
+                                 ["Audio 1 de 2", "Audio 2 de 2"])
+                self.assertEqual(clip_stream.currentData(), 0)
+                clip_stream.setCurrentIndex(1)
+                wait_until(lambda: window.jobs.cancel is None and window.snapshot_edit().base.audio_index == 1,
+                           timeout=15)
+                self.assertEqual(window.inspector.clip_audio_stream.currentData(), 1)
+                self.assertEqual(window.inspector.currentIndex(), 0)
+
+                window.library.setCurrentRow(0)
+                window.audio_button.click()
+                self.assertEqual(len(window.inspector.audio_tracks), 1)
+                window.select_audio(0)
+                track_stream = window.inspector.track_audio_stream
+                self.assertFalse(track_stream.isHidden())
+                self.assertEqual(track_stream.currentData(), 1)
+                track_stream.setCurrentIndex(0)
+                wait_until(lambda: window.jobs.cancel is None
+                           and window.snapshot_edit().base.audio_index == 0
+                           and window.inspector.audio_tracks[0].media.audio_index == 0, timeout=15)
+                self.assertEqual(window.inspector.currentIndex(), 2)
+                self.assertEqual(window.inspector.track_audio_stream.currentData(), 0)
+
+                window.inspector.track_audio_stream.setCurrentIndex(1)
+                wait_until(lambda: window.jobs.cancel is None
+                           and window.snapshot_edit().base.audio_index == 1
+                           and window.inspector.audio_tracks[0].media.audio_index == 1, timeout=15)
+                project = window.project_snapshot()
+                saved = save_project(root / "flujos.mvs", project)
+                record = json.loads(saved.read_text(encoding="utf-8"))
+                self.assertEqual((record["version"], record["media_audio"]), (35, [1]))
+                loaded = load_project(saved, tools, Event(), lambda _: None)
+                self.assertEqual(loaded, project)
+                self.assertEqual(loaded.edit.base.audio_index, 1)
+                self.assertEqual(loaded.edit.audio_tracks[0].media.audio_index, 1)
+            finally:
+                window.project_menu.dirty = False
+                discard_and_close(window)
+                app.processEvents()
+
     def test_component_repair_replaces_selection_and_keeps_independent_reports(self):
         from PySide6.QtCore import QSettings, QTimer
         from PySide6.QtTest import QTest

@@ -1,6 +1,6 @@
 # Formato de proyecto `.mvs`
 
-El documento usa JSON UTF-8 con `format` igual a `mi-video-studio`. El editor abre las versiones 1 a 34 y guarda en la mínima que representa el proyecto.
+El documento usa JSON UTF-8 con `format` igual a `mi-video-studio`. El editor abre las versiones 1 a 35 y guarda en la mínima que representa el proyecto.
 
 | Versión | Datos incorporados |
 | --- | --- |
@@ -38,10 +38,12 @@ El documento usa JSON UTF-8 con `format` igual a `mi-video-studio`. El editor ab
 | 32 | Reducción de ruido del audio del montaje. |
 | 33 | Atenuación automática de una pista o del video principal con una fuente de voz. |
 | 34 | Tamaño personalizado par del lienzo. |
+| 35 | Flujo de audio elegido por medio cuando no es el primero. |
 
 | Campo | Contenido |
 | --- | --- |
 | `media` | Lista ordenada de rutas a medios. Se guardan rutas relativas al documento si están en el mismo volumen. |
+| `media_audio` | Lista opcional desde la versión `35` alineada con `media`; cada valor es el índice de flujo de audio elegido, desde cero. Se omite cuando todos son `0`. Requiere elegir un índice existente al reabrir. |
 | `sources` | Rutas adicionales a archivos importados, como subtítulos o transcripciones de texto. |
 | `markers` | Lista de marcadores ordenados por `time_ms` sin tiempos repetidos. Cada entrada incluye `label`. Opcional desde la versión `9`. |
 | `edit` | Configuración de la edición. Vale `null` en proyectos sin video principal. |

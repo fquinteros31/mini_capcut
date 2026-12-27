@@ -1,3 +1,4 @@
+import json
 import math
 import struct
 import tempfile
@@ -11,8 +12,9 @@ from unittest.mock import patch
 
 from mi_video_studio.audio_export import export_wav
 from mi_video_studio.audio_tracks import AudioClip, audio_items
-from mi_video_studio.media import Cancelled, MediaError, Tools, capture
-from mi_video_studio.render import Edit, export_mp4, extract_edit_voice
+from mi_video_studio.media import Cancelled, Media, MediaError, Tools, capture
+from mi_video_studio.projects import Project, load_project, replace_media, save_project
+from mi_video_studio.render import Edit, Overlay, export_mp4, extract_edit_voice
 from mi_video_studio.sequence import Transition, VideoClip
 from mi_video_studio.trim import remove_blocks, separate_audio
 from mi_video_studio.waveforms import read_waveform
@@ -91,6 +93,49 @@ class AudioExportTests(unittest.TestCase):
                 movie = root / f"video-{media.audio_index}.mp4"
                 export_mp4(self.tools, edit, movie, Event(), lambda _: None)
                 self.assertAlmostEqual(pcm_frequency(self.tools, movie), expected, delta=45)
+
+    def test_selected_audio_stream_persists_in_version_35_and_replaces_all_references(self):
+        first = self.tools.probe(self.multi)
+        second = self.tools.probe(self.multi, audio_index=1)
+        self.assertEqual((first.audio_index, second.audio_index), (0, 1))
+        edit = Edit(first, 0, 1, edge=0, overlay=Overlay(first, 0, 1), sound=AudioClip(first, 0, 1))
+        project = Project((first,), edit)
+        with TemporaryDirectory(prefix="mvs-flujo-persistente-") as directory:
+            root = Path(directory)
+            manifest = root / "flujos.mvs"
+            save_project(manifest, project)
+            original = json.loads(manifest.read_text(encoding="utf-8"))
+            self.assertEqual(original["version"], 1)
+            self.assertNotIn("media_audio", original)
+
+            updated = replace_media(project, second)
+            self.assertIs(updated.media[0], second)
+            self.assertIs(updated.edit.base, second)
+            self.assertIs(updated.edit.overlay.media, second)
+            self.assertIs(updated.edit.sound.media, second)
+            self.assertEqual(updated.edit.overlay, replace(edit.overlay, media=second))
+            self.assertEqual(updated.edit.sound, replace(edit.sound, media=second))
+            with self.assertRaisesRegex(MediaError, "no pertenece"):
+                replace_media(project, Media(root / "ajeno.mkv", 2, 160, 90, 30, True))
+
+            save_project(manifest, updated, overwrite=True)
+            record = json.loads(manifest.read_text(encoding="utf-8"))
+            self.assertEqual(record["version"], 35)
+            self.assertEqual(record["media_audio"], [1])
+            self.assertEqual(load_project(manifest, self.tools, Event(), lambda _: None), updated)
+
+            for broken in ([], [1, 0], [-1], [True], ["1"]):
+                with self.subTest(audio=broken):
+                    damaged = record | {"version": 35, "media_audio": broken}
+                    if len(broken) == 1 and broken and not isinstance(broken[0], bool):
+                        damaged["version"] = 34
+                    manifest.write_text(json.dumps(damaged), encoding="utf-8")
+                    with self.assertRaisesRegex(MediaError, "flujos de audio|versión 35"):
+                        load_project(manifest, self.tools, Event(), lambda _: None)
+            missing = root / "flujo-inexistente.mvs"
+            missing.write_text(json.dumps(record | {"media_audio": [2]}), encoding="utf-8")
+            with self.assertRaisesRegex(MediaError, "flujo de audio"):
+                load_project(missing, self.tools, Event(), lambda _: None)
 
     def test_export_wav_is_stereo_48k_respects_interval_adjustments_and_protects_destinations(self):
         base, tone = self.tools.probe(self.base), self.tools.probe(self.tone)

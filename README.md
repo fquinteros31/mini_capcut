@@ -87,6 +87,7 @@ Marca **Quitar fondo verde al añadir** al guardar o editar un meme con croma. A
 - **Alinear transcripción** asigna tiempos a las palabras originales de un texto pegado o importado como TXT. El montaje puede durar hasta 29,5 segundos. Revisa el aviso si la transcripción difiere de la voz reconocida.
 - **Quitar fondo de una persona** procesa el video seleccionado. Añade el resultado como superposición y conserva el audio. Usa **Guardar video transparente** para exportar ese medio a WebM con alfa.
 - **Añadir como audio** copia la referencia de sonido del medio seleccionado a la pista de audio. Ajusta el recorte, la aparición, el volumen y los fundidos en **Audio**. Arrastra el audio o la superposición en la línea de tiempo para moverlos.
+- Si un video o audio contiene varios flujos, el inspector muestra **Flujo de audio** en **Lienzo**, **Superposición** o **Audio**. La elección se aplica a todas las referencias del medio en el proyecto, se usa al previsualizar y exportar, y se guarda en el `.mvs` (versión `35`).
 
 ## Pruebas de desarrollo
 
