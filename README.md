@@ -1,10 +1,10 @@
 # Mi Video Studio
 
-Versión 0.14.0 del editor local para Windows x64. Une clips en una pista de video con varias superposiciones, pistas de audio independientes, títulos y subtítulos. Guarda proyectos `.mvs`, genera subtítulos en CPU y produce videos transparentes mediante segmentación local. La previsualización y el MP4 comparten la geometría de las capas.
+Versión 0.14.1 del editor local para Windows x64. Une clips en una pista de video con varias superposiciones, pistas de audio independientes, títulos y subtítulos. Guarda proyectos `.mvs`, genera subtítulos en CPU y produce videos transparentes mediante segmentación local. La previsualización y el MP4 comparten la geometría de las capas.
 
 ## Abrir el editor
 
-Para usarlo en Windows x64, abre el instalador `MiVideoStudio_0.14.0_Setup.exe` de `dist` o extrae `MiVideoStudio_0.14.0_Portable.zip` y ejecuta `MiVideoStudio.exe`. Ambos paquetes incluyen el motor de IA. Prepara FFmpeg y los modelos pendientes en **Preparar Mi Video Studio** al abrir por primera vez. [Guía de distribución](docs/distribucion-windows.md).
+Para usarlo en Windows x64, abre el instalador `MiVideoStudio_0.14.1_Setup.exe` de `dist` o extrae `MiVideoStudio_0.14.1_Portable.zip` y ejecuta `MiVideoStudio.exe`. Ambos paquetes incluyen el motor de IA. Prepara FFmpeg y los modelos pendientes en **Preparar Mi Video Studio** al abrir por primera vez. [Guía de distribución](docs/distribucion-windows.md).
 
 Para resolver problemas de importación, exportación o IA, consulta la [guía de diagnóstico e inventario](docs/diagnostico.md).
 
@@ -39,7 +39,7 @@ Para llevar modelos o preferencias a otro equipo sin internet, abre **Componente
 1. Importa o arrastra archivos. El primer video inicia el montaje. Usa **Añadir a pista de video** para incorporar más clips, o **Reemplazar clip** para cambiar el seleccionado.
 2. Selecciona un clip en la línea de tiempo y ajusta su recorte o volumen en **Lienzo**. Sitúa el cabezal donde quieras cortar y pulsa **Dividir** (`Ctrl+B`). En la misma barra puedes duplicar clips, moverlos antes o después y quitarlos.
 3. En **Editar subtítulos**, importa SRT, VTT o ASS. Para TXT o texto pegado, ingresa sus tiempos manualmente o alinéalo con la voz en **Herramientas de IA**. Usa **Por palabra** para mostrar una palabra a la vez o **Resaltado** para mantener la frase visible. La importación de ASS conserva texto y tiempos y aplica el estilo del editor. Puedes guardar SRT, VTT y ASS.
-4. En el monitor, **Reproducir original** abre el archivo del clip seleccionado. **Reproducir edición** reproduce el montaje y genera la vista previa cuando se modifica.
+4. En el monitor, **Play original** abre el archivo del clip seleccionado. **Play edición** reproduce el montaje y genera la vista previa cuando se modifica.
 5. Pulsa **Exportar MP4**. Revisa la duración, resolución, audio activo y subtítulos de la edición. Pulsa **Elegir archivo…** y confirma el nombre y la carpeta en el resumen con **Exportar MP4**. El MP4 usa la edición actual. Ante una cancelación o fallo, se descarta el archivo parcial.
 6. En **Proyecto**, guarda, abre o recupera una copia automática. Usa `Ctrl+Z` y `Ctrl+Y` para deshacer y rehacer. Si moviste un medio, selecciona su nueva ubicación cuando el editor te lo pida. Un `.mvs` contiene la edición y referencias a los medios, que deben acompañarlo al cambiar de computador.
 
@@ -71,7 +71,7 @@ En **Títulos y precios**, elige una plantilla de oferta, presentación o antes 
 2. En **Superposición**, selecciona una capa y ajusta su tiempo, posición, tamaño, opacidad, chroma key y volumen. Usa **Atrás** y **Adelante** para cambiar su posición en la pila.
 3. Pulsa **Editar sobre el video**. Arrastra una capa o un texto para moverlo y usa la esquina inferior derecha para cambiar su tamaño. Haz doble clic en un texto para cambiar su contenido. Las flechas ajustan su posición y **Márgenes** muestra una referencia del 10 %. Usa `Ctrl+D` para duplicar la selección y `Ctrl+Z` para deshacer.
 
-Para un clip grabado con fondo verde, ponlo como superposición y activa **Superposición → Eliminar fondo verde** en esa capa. El video de fondo puede ir en **Video principal**. Para usar una imagen de fondo, deja un video base que marque la duración y coloca la imagen como capa debajo del clip verde. Pulsa **Reproducir edición** para revisar el resultado.
+Para un clip grabado con fondo verde, ponlo como superposición y activa **Superposición → Eliminar fondo verde** en esa capa. El video de fondo puede ir en **Video principal**. Para usar una imagen de fondo, deja un video base que marque la duración y coloca la imagen como capa debajo del clip verde. Pulsa **Play edición** para revisar el resultado.
 
 ## Biblioteca de memes
 

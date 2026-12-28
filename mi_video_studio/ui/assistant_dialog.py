@@ -25,7 +25,7 @@ from .jobs import Jobs
 CONTROL_GUIDE = """Guía breve de la interfaz:
 - Para recortar desde el cabezal, usa Recortar en la línea de tiempo. Puedes cortar un bloque o todas las pistas.
 - Para colocar los subtítulos sobre el video, pulsa Mover subtítulos en el monitor y arrastra el texto verticalmente.
-- Reproducir edición muestra el montaje. Perfiles de exportación permite aplicar ajustes guardados.
+- Play edición muestra el montaje. Perfiles de exportación permite aplicar ajustes guardados.
 - Exportar MP4 te pide el destino. Ctrl+Z deshace una edición en el proyecto."""
 
 SYSTEM = """Eres el intérprete de instrucciones en español de Mi Video Studio.

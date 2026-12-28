@@ -23,8 +23,8 @@ El editor vincula esa ubicación y usa las revisiones compatibles sin copiarlas.
 `scripts/verify_distribution.ps1` solo verifica y no modifica `dist`. La retirada de paquetes anteriores es una acción expresa con vista previa:
 
 ```powershell
-.\scripts\clean_release_artifacts.ps1 -Version 0.14.0
-.\scripts\clean_release_artifacts.ps1 -Version 0.14.0 -Apply
+.\scripts\clean_release_artifacts.ps1 -Version 0.14.1
+.\scripts\clean_release_artifacts.ps1 -Version 0.14.1 -Apply
 ```
 
 La vista previa lista solo los archivos que se retirarían. Se conservan la versión actual, las versiones posteriores, los archivos ajenos y el instalador de la versión anterior más cercana para poder probar la actualización; puede indicarse otra con `-KeepInstallerVersion`.

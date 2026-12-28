@@ -449,8 +449,7 @@ class MainWindow(QMainWindow):
                                 "Ctrl+B  Dividir\nCtrl+D  Duplicar\nEspacio  Reproducir / pausar\n"
                                 "Ctrl+Z / Ctrl+Y  Deshacer / rehacer\n"
                                 "Ctrl+I  Importar\nCtrl+S  Guardar\nCtrl+E  Exportar\n\n"
-                                "En el lienzo, las flechas mueven el texto o la capa seleccionada.\n"
-                                "Esc vuelve de pantalla completa.")
+                                "En el lienzo, las flechas mueven el texto o la capa seleccionada.")
 
     def _navigate_timeline(self, action):
         self.timeline.setFocus()

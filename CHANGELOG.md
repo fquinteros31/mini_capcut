@@ -1,5 +1,12 @@
 # Cambios
 
+## 0.14.1 · Ajuste del monitor
+
+- Se eliminó el botón **Pantalla completa** del monitor por fallos de funcionamiento.
+- Los botones de reproducción ahora se llaman **Play original** y **Play edición** y están encima del monitor.
+- El tiempo y los controles secundarios permanecen debajo del monitor; en modo foto los saltos de ±5 s siguen disponibles.
+- Se actualizaron la ayuda, el README, el manual y la guía del asistente.
+
 ## 0.14.0 · Portable e instalador
 
 - Edición sobre el video con subtítulos, títulos, varias superposiciones, chroma, opacidad, movimiento, efectos por clip, transiciones y perfiles de marca con plantillas.

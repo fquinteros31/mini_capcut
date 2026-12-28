@@ -1,5 +1,4 @@
 from PySide6.QtCore import QSignalBlocker, Qt, QUrl, Signal
-from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QSlider,
@@ -63,6 +62,19 @@ class Preview(QFrame):
         editing.addWidget(self.chroma_comparison)
         editing.addStretch()
         layout.addLayout(editing)
+        playback = QHBoxLayout()
+        self.play = QPushButton("Play original")
+        self.play.setAccessibleName("Reproducir original")
+        self.play.setToolTip("Reproduce el archivo original del clip seleccionado")
+        self.play.clicked.connect(play_original)
+        playback.addWidget(self.play)
+        self.edited = QPushButton("Play edición")
+        self.edited.setAccessibleName("Reproducir edición")
+        self.edited.setToolTip("Reproduce el montaje y genera la vista previa cuando hace falta")
+        self.edited.clicked.connect(play_edit)
+        playback.addWidget(self.edited)
+        playback.addStretch(1)
+        layout.addLayout(playback)
         self.stack = QStackedWidget()
         layout.addWidget(self.stack, 1)
         empty = QLabel("Importa un video o una imagen para empezar")
@@ -105,14 +117,6 @@ class Preview(QFrame):
         self.player.mediaStatusChanged.connect(self._media_status)
         self.player.tracksChanged.connect(self._apply_audio_track)
         self.player.seekableChanged.connect(self._apply_seek)
-        self.play = QPushButton("Original")
-        self.play.setAccessibleName("Reproducir original")
-        self.play.setToolTip("Reproduce el archivo original del clip seleccionado")
-        self.play.clicked.connect(play_original)
-        self.edited = QPushButton("Edición")
-        self.edited.setAccessibleName("Reproducir edición")
-        self.edited.setToolTip("Reproduce el montaje y genera la vista previa cuando hace falta")
-        self.edited.clicked.connect(play_edit)
         self.quick = QPushButton("Vista rápida")
         self.quick.setToolTip("Previsualiza hasta cinco segundos desde el cabezal.")
         self.quick.clicked.connect(play_quick)
@@ -125,17 +129,8 @@ class Preview(QFrame):
             self.transport.append(button)
         self.time = QLabel("00:00:00.000 / 00:00:00.000")
         self.time.setObjectName("time")
-        full = QPushButton("Pantalla completa")
-        full.setToolTip("Muestra el video en pantalla completa. Pulsa Esc para volver al editor.")
         self.video.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        full.clicked.connect(self._toggle_fullscreen)
-        self.fullscreen_escape = QShortcut(QKeySequence("Esc"), self.video,
-                                           activated=lambda: self.video.setFullScreen(False))
-        self.fullscreen_escape.setContext(Qt.ShortcutContext.ApplicationShortcut)
-        self.fullscreen_escape.setEnabled(False)
-        self.video.fullScreenChanged.connect(self.fullscreen_escape.setEnabled)
-        self.transport.append(full)
-        self.transport_row = OverflowRow((self.play, self.edited, self.time), (self.quick, self.interval, *self.transport))
+        self.transport_row = OverflowRow((self.time,), (self.quick, self.interval, *self.transport))
         self.transport_row.more.setAccessibleName("Más opciones de reproducción")
         layout.addWidget(self.transport_row)
         self.seek = QSlider(Qt.Orientation.Horizontal)
@@ -222,7 +217,6 @@ class Preview(QFrame):
         self.edit_source = edit_source
         self.original_name = clip.media.path.name
         self.set_photo_time(elapsed, clip.duration)
-        self.transport[-1].setEnabled(False)
         self.update_monitor()
 
     def wait_for_edit(self, position, duration):
@@ -233,17 +227,10 @@ class Preview(QFrame):
             self.update_monitor()
         self.set_time(position, duration)
 
-    def _toggle_fullscreen(self):
-        enabled = not self.video.isFullScreen()
-        self.video.setFullScreen(enabled)
-        if enabled:
-            self.video.activateWindow()
-            self.video.setFocus()
-
     def set_original_type(self, photo):
         self.original_is_photo = photo
         self._playback(self.player.playbackState())
-        self.play.setToolTip("Muestra la imagen original. Usa Edición para ver el montaje."
+        self.play.setToolTip("Muestra la imagen original. Usa Play edición para ver el montaje."
                              if photo else "Reproduce el archivo original del clip seleccionado")
 
     def set_photo_time(self, elapsed, duration):
@@ -400,8 +387,8 @@ class Preview(QFrame):
             self.exact_seek = False
         pause_original = playing and not (self.edition or self.edit_source)
         pause_edit = playing and self.edition and not self.segment
-        self.play.setText("Pausar" if pause_original else "Original")
-        self.edited.setText("Pausar" if pause_edit else "Edición")
+        self.play.setText("Pausar" if pause_original else "Play original")
+        self.edited.setText("Pausar" if pause_edit else "Play edición")
         self.play.setAccessibleName("Ver imagen original" if self.original_is_photo else
                                     "Pausar original" if pause_original else "Reproducir original")
         self.edited.setAccessibleName("Pausar edición" if pause_edit else "Reproducir edición")

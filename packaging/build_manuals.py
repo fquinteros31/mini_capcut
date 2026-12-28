@@ -12,7 +12,7 @@ from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate
 
 
 FONT_DIR = Path(reportlab.__file__).parent / "fonts"
-VERSION = "0.14.0"
+VERSION = "0.14.1"
 pdfmetrics.registerFont(TTFont("Vera", str(FONT_DIR / "Vera.ttf")))
 pdfmetrics.registerFont(TTFont("Vera-Bold", str(FONT_DIR / "VeraBd.ttf")))
 pdfmetrics.registerFontFamily("Vera", normal="Vera", bold="Vera-Bold")
@@ -125,9 +125,9 @@ def user_guide():
                      ]),
                      ("Reproducir y exportar", [
                          "Elige la relación de aspecto, resolución y frecuencia de la salida en "
-                         "<b>Lienzo</b>. <b>Reproducir original</b> muestra el archivo del clip. "
-                         "<b>Reproducir edición</b> genera la vista previa cuando hace falta. "
-                         "Con <b>Exportar MP4</b>, revisa la edición y la carpeta de salida. <b>Esc</b> cierra la pantalla completa.",
+                         "<b>Lienzo</b>. <b>Play original</b> muestra el archivo del clip. "
+                         "<b>Play edición</b> genera la vista previa cuando hace falta. "
+                         "Con <b>Exportar MP4</b>, revisa la edición y la carpeta de salida.",
                          "En <b>Perfiles de exportación</b>, elige un formato o guarda tus ajustes "
                          "para reutilizarlos en otros proyectos.",
                          "En <b>Codificador MP4</b>, elige <b>Intel Quick Sync</b> para usar un "
