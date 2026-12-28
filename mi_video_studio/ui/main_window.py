@@ -1109,7 +1109,7 @@ class MainWindow(QMainWindow):
                 self.timeline.set_position(span.start / self.inspector.fps.currentData() + clip.timeline_offset(seconds))
                 return
             self.preview.load(clip.media.path, clip.media.path.name, round(seconds * 1000),
-                              autoplay=autoplay)
+                              autoplay=autoplay, audio_index=clip.media.audio_index)
             self.update_timeline_cursor(round(seconds * 1000))
 
     def play_original(self):
@@ -1746,7 +1746,10 @@ class MainWindow(QMainWindow):
         selected_part = self.inspector.audio_part_index
 
         def probe_stream(cancel, _progress):
-            return tools.probe(path, cancel, audio_index=target_index)
+            replacement = tools.probe(path, cancel, audio_index=target_index)
+            if replacement != replace(media, audio_index=target_index):
+                raise MediaError("El medio cambió. Vuelve a importarlo antes de cambiar el flujo de audio.")
+            return replacement
 
         def apply_stream(replacement):
             current = self.project_snapshot()
@@ -1770,11 +1773,9 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(
                 f"Flujo de audio {target_index + 1} de {replacement.audio_streams} aplicado a {path.name}. ", 5500)
 
-        def reset_stream(_result=None):
-            self.inspector.sync_audio_streams()
-
-        self.run_job("Comprobando flujo de audio…", probe_stream, apply_stream,
-                     on_error=reset_stream, on_discard=reset_stream)
+        # Mantener visible el valor confirmado incluso si el trabajo se cancela o no llega a iniciarse.
+        self.inspector.sync_audio_streams()
+        self.run_job("Comprobando flujo de audio…", probe_stream, apply_stream)
 
     def audio_control(self, index, action):
         tracks = self.inspector.audio_tracks
@@ -1911,7 +1912,8 @@ class MainWindow(QMainWindow):
             else:
                 self.preview.player.pause()
                 self.preview.load(clip.media.path, clip.media.path.name,
-                                  milliseconds(source_time), exact=exact, edit_source=True)
+                                  milliseconds(source_time), exact=exact, edit_source=True,
+                                  audio_index=clip.media.audio_index)
         self.timeline.set_position(position, follow=True)
 
     def _load_edited_frame(self):
@@ -2051,10 +2053,9 @@ class MainWindow(QMainWindow):
         previous = self.snapshot_edit()
         position = self.timeline.time if position is None else position
         try:
-            edit, selected = paste_blocks(previous, self.copied_blocks, position)
-            media = (*edit.clips, *edit.overlays, *(part for _, _, part in audio_items(edit.audio_tracks)))
-            if any(item.media.path not in self.sources for item in media):
-                raise MediaError("Vuelve a importar el medio copiado antes de pegar.")
+            media = (entry.data(Qt.ItemDataRole.UserRole) for entry in self.library.entries())
+            edit, selected = paste_blocks(previous, self.copied_blocks, position,
+                                          media_by_path={item.path: item for item in media})
         except MediaError as error:
             self.statusBar().showMessage(str(error), 5500)
             return
@@ -2547,6 +2548,7 @@ class MainWindow(QMainWindow):
         self._add_media(([result], []), assign_primary=False)
         for item in self.library.entries():
             if item.data(Qt.ItemDataRole.UserRole).path == result.path:
+                result = item.data(Qt.ItemDataRole.UserRole)
                 self.library.set_media_name(item, label)
                 self._filter_media()
                 if not item.isHidden():

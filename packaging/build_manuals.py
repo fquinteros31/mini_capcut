@@ -12,7 +12,7 @@ from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate
 
 
 FONT_DIR = Path(reportlab.__file__).parent / "fonts"
-VERSION = "0.13.0"
+VERSION = "0.14.0"
 pdfmetrics.registerFont(TTFont("Vera", str(FONT_DIR / "Vera.ttf")))
 pdfmetrics.registerFont(TTFont("Vera-Bold", str(FONT_DIR / "VeraBd.ttf")))
 pdfmetrics.registerFontFamily("Vera", normal="Vera", bold="Vera-Bold")
@@ -73,9 +73,14 @@ def installation():
                         "<b>Preparar Mi Video Studio</b> aparece si faltan componentes. Pulsa "
                         "<b>Instalar pendientes</b> y espera a que se habilite <b>Abrir editor</b>. La "
                         "lista incluye FFmpeg, FFprobe, el motor de IA, Whisper Small, Whisper Base y PP-HumanSeg.",
+                        "Si FFmpeg y FFprobe ya están disponibles, <b>Abrir solo para editar</b> permite entrar "
+                        "sin modelos de IA y preparar los componentes más adelante desde <b>Componentes y dependencias</b>.",
                         "Si ya tienes FFmpeg, selecciónalo con <b>Buscar FFmpeg</b>. Pulsa "
                         "<b>Usar modelos existentes</b> y selecciona la carpeta de otra copia para reutilizarlos "
                         "sin copiarlos. Después puedes trabajar sin conexión.",
+                        "<b>Componentes y dependencias</b> muestra el estado, la versión, la licencia y la última "
+                        "prueba de cada componente, y permite verificar o reparar solo lo elegido sin escribir en "
+                        "una carpeta de modelos vinculada.",
                         "Para usar el asistente opcional, abre <b>Asistente local</b> y entra en "
                         "<b>Motor y modelos</b>. Usa <b>Detectar e iniciar</b> si instalaste Ollama. "
                         "Si falta, <b>Instalar o reparar Ollama</b> te muestra el tamaño antes de descargar.",
@@ -85,6 +90,12 @@ def installation():
                         "Para desinstalarlo, usa la opción de Windows o abre <b>Desinstalar.exe</b>. "
                         "Los datos del programa se conservan en <b>%LOCALAPPDATA%\\MiVideoStudio</b>. "
                         "En el portable, conserva la carpeta <b>datos</b> al cambiar de versión.",
+                        "En <b>Más → Traslado sin internet…</b> puedes exportar e importar modelos o preferencias "
+                        "portables entre equipos sin red. <b>Más → Actualización local…</b> revisa un paquete, "
+                        "muestra versión, cambios, espacio y recuperación, y conserva la versión anterior si falla.",
+                        "En <b>Más → Diagnóstico y soporte…</b> reúne versiones, modelos, errores recientes y pruebas "
+                        "locales sin enviar datos. <b>Más → Espacio y mantenimiento…</b> permite liberar solo "
+                        "elementos regenerables seleccionados y protege proyectos, medios y recuperaciones.",
                         "Mantén tus archivos <b>.mvs</b> junto con los videos, imágenes y audios que usan. "
                         "Si cambias sus rutas, el editor te pedirá que localices los medios.",
                     ]),
@@ -122,12 +133,16 @@ def user_guide():
                          "En <b>Codificador MP4</b>, elige <b>Intel Quick Sync</b> para usar un "
                          "dispositivo compatible. El editor usa <b>CPU</b> si Quick Sync falla.",
                          "En <b>Proyecto</b>, usa <b>Exportar por lotes</b> para elegir varios proyectos "
-                         "guardados y una carpeta de destino. Puedes reintentar los que tengan error.",
+                         "guardados, un perfil y una carpeta de destino. Puedes reintentar los que tengan error.",
+                         "En <b>Proyecto → Exportar audio WAV…</b> elige la mezcla, el video principal o una pista "
+                         "y un intervalo con tiempos o marcadores.",
                      ]),
                      ("Guardar y recuperar proyectos", [
                          "En <b>Proyecto</b>, guarda la edición como <b>.mvs</b> con <b>Ctrl+S</b>. El "
                          "menú ofrece proyectos recientes y recuperación. Usa <b>Ctrl+Z</b> para deshacer "
                          "y <b>Ctrl+Y</b> para rehacer.",
+                         "Los proyectos nuevos guardan el flujo de audio elegido por medio en la versión 35 y "
+                         "siguen abriendo los formatos anteriores.",
                          "Usa las barras verticales para recorrer los paneles y el editor.",
                      ]),
                  ])
@@ -144,15 +159,21 @@ def user_guide():
                           "Arrastra a una fila de <b>Audio</b> para añadir un clip o a <b>Nueva pista de audio</b> "
                           "para separarlo. Divide con <b>Ctrl+B</b>. La onda ayuda a ubicar pausas. "
                           "Ajusta los fundidos por clip y el volumen, silencio y bloqueo por pista.",
+                          "En <b>Mezclador de audio…</b> revisa pico y sonoridad, activa la normalización, "
+                          "reduce ruido o atenúa la música con la voz. <b>Quitar silencios…</b> propone "
+                          "tramos a eliminar y <b>Separar audio del clip</b> crea una pista nueva.",
                           "En <b>Títulos y precios</b>, elige un <b>Diseño</b> por texto o añade una plantilla. "
                           "Arrastra un borde del bloque para ajustar la duración o usa <b>Todo el video</b>. "
                           "Haz doble clic en un texto para editarlo. Usa <b>Ctrl+D</b> para duplicar un texto o una capa.",
+                          "Los perfiles de marca guardan paleta, tipografía, estilo y logo; sus plantillas "
+                          "insertan textos y logo como un paso que se puede deshacer.",
                       ]),
-                      ("Subtítulos manuales y automáticos", [
+                      ("Subtítulos y flujos de audio", [
                           "En <b>Editar subtítulos</b>, ajusta los tiempos o importa un archivo SRT, VTT "
-                          "o ASS. En <b>Herramientas de IA</b>, usa <b>Generar subtítulos automáticos</b> "
-                          "y elige el video principal, una pista de voz o la mezcla. Para transcribir una pista "
-                          "directamente, haz clic derecho en su bloque de audio.",
+                          "o ASS. Usa buscar y reemplazar, dividir o unir filas, escuchar el tramo elegido "
+                          "y revisar la legibilidad. En <b>Herramientas de IA</b>, usa "
+                          "<b>Generar subtítulos automáticos</b> y elige el video principal, una pista de voz "
+                          "o la mezcla. Para transcribir una pista directamente, haz clic derecho en su bloque de audio.",
                           "Pulsa <b>Mover subtítulos</b> en el monitor y arrastra el texto hacia arriba "
                           "o abajo en el fotograma pausado. La altura se aplica a todos los subtítulos "
                           "del proyecto. Usa <b>Volver al video</b> para salir o ajusta el número en "
@@ -160,11 +181,16 @@ def user_guide():
                           "Usa <b>Alinear transcripción</b> para sincronizar un texto propio con la voz de "
                           "un montaje de hasta 29,5 segundos. Puedes mostrar una palabra a la vez o "
                           "resaltar la palabra activa dentro de la frase.",
+                          "Si un video o audio tiene varios flujos, <b>Flujo de audio</b> aparece en "
+                          "<b>Lienzo</b>, <b>Superposición</b> y <b>Audio</b>. La elección se aplica a todas "
+                          "las referencias del medio, a la vista previa y a la exportación.",
                       ]),
                       ("Quitar el fondo de una persona", [
                           "Selecciona el video y usa <b>Herramientas de IA</b> &gt; "
                           "<b>Quitar fondo de una persona</b>. Añade el resultado al montaje como capa "
                           "o usa <b>Guardar video transparente</b> para exportar un WebM con alfa y audio.",
+                          "El recorte se guarda en la caché y se reutiliza sin volver a segmentar. "
+                          "También puedes exportar una secuencia PNG con alfa o invertir un clip.",
                       ]),
                       ("Asistente local", [
                           "Activa <b>Asistente local</b>. Usa <b>Proponer cambios</b> para preparar el plan y "

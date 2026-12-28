@@ -86,6 +86,7 @@ class Preview(QFrame):
         self.edit_pending.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.stack.addWidget(self.edit_pending)
         self.player = QMediaPlayer(self)
+        self.audio_index = 0
         self.pending_position = None
         self.pending_play = False
         self.exact_seek = False
@@ -102,6 +103,7 @@ class Preview(QFrame):
         self.player.setVideoOutput(self.video)
         self.player.errorOccurred.connect(lambda _, message: error(f"Vista previa: {message}"))
         self.player.mediaStatusChanged.connect(self._media_status)
+        self.player.tracksChanged.connect(self._apply_audio_track)
         self.player.seekableChanged.connect(self._apply_seek)
         self.play = QPushButton("Original")
         self.play.setAccessibleName("Reproducir original")
@@ -147,7 +149,7 @@ class Preview(QFrame):
         self.player.playbackStateChanged.connect(self._playback)
 
     def load(self, path=None, label="", position=0, *, edition=False, autoplay=False, exact=False,
-             segment=None, montage_duration=0, edit_source=False):
+             segment=None, montage_duration=0, edit_source=False, audio_index=0):
         self.exact_seek = exact
         if self.photo_mode or self.photo.request:
             self.photo.stop()
@@ -162,6 +164,7 @@ class Preview(QFrame):
         self.segment_finished = False
         self.montage_duration = montage_duration
         self.pending_play = False
+        self.audio_index = audio_index
         url = QUrl.fromLocalFile(str(path)) if path else QUrl()
         if self.player.source() != url:
             self.pending_position = None
@@ -172,6 +175,7 @@ class Preview(QFrame):
             finally:
                 self.changing_source = False
         if path:
+            self._apply_audio_track()
             self.seek_to(position, exact=exact)
         self.pending_play = autoplay and not self._seekable()
         if autoplay and not self.pending_play:
@@ -352,8 +356,17 @@ class Preview(QFrame):
         else:
             self.player.play()
 
+    def _apply_audio_track(self):
+        if self.audio_index >= len(self.player.audioTracks()):
+            return
+        active = self.player.activeAudioTrack()
+        if active == self.audio_index or (active < 0 and self.audio_index == 0):
+            return
+        self.player.setActiveAudioTrack(self.audio_index)
+
     def _media_status(self, status):
         if status == QMediaPlayer.MediaStatus.LoadedMedia:
+            self._apply_audio_track()
             self._apply_seek()
             if self.pending_play:
                 self.pending_play = False

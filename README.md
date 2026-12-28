@@ -1,10 +1,10 @@
 # Mi Video Studio
 
-Versión de desarrollo del editor local para Windows x64. Une clips en una pista de video con varias superposiciones, pistas de audio independientes, títulos y subtítulos. Guarda proyectos `.mvs`, genera subtítulos en CPU y produce videos transparentes mediante segmentación local. La previsualización y el MP4 comparten la geometría de las capas.
+Versión 0.14.0 del editor local para Windows x64. Une clips en una pista de video con varias superposiciones, pistas de audio independientes, títulos y subtítulos. Guarda proyectos `.mvs`, genera subtítulos en CPU y produce videos transparentes mediante segmentación local. La previsualización y el MP4 comparten la geometría de las capas.
 
 ## Abrir el editor
 
-Para usarlo en Windows x64, abre el instalador `MiVideoStudio_0.13.0_Setup.exe` de `dist` o extrae `MiVideoStudio_0.13.0_Portable.zip` y ejecuta `MiVideoStudio.exe`. Ambos paquetes incluyen el motor de IA. Prepara FFmpeg y los modelos pendientes en **Preparar Mi Video Studio** al abrir por primera vez. [Guía de distribución](docs/distribucion-windows.md).
+Para usarlo en Windows x64, abre el instalador `MiVideoStudio_0.14.0_Setup.exe` de `dist` o extrae `MiVideoStudio_0.14.0_Portable.zip` y ejecuta `MiVideoStudio.exe`. Ambos paquetes incluyen el motor de IA. Prepara FFmpeg y los modelos pendientes en **Preparar Mi Video Studio** al abrir por primera vez. [Guía de distribución](docs/distribucion-windows.md).
 
 Para resolver problemas de importación, exportación o IA, consulta la [guía de diagnóstico e inventario](docs/diagnostico.md).
 

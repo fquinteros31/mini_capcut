@@ -49,12 +49,21 @@ def copy_blocks(edit, selection):
     return BlockCopy(tuple(videos), tuple(timed))
 
 
-def paste_blocks(edit, copied, position):
+def paste_blocks(edit, copied, position, *, media_by_path=None):
     """Prepara el montaje completo y los índices nuevos antes de cambiar la interfaz."""
     if not isfinite(position) or not 0 <= position <= edit.duration:
         raise MediaError("Elige un punto dentro del montaje.")
     next_id = max(groups(edit), default=0) + 1
     replacements = {}
+
+    def current(item):
+        # La selección de flujo pertenece al proyecto y puede cambiar después de copiar.
+        if media_by_path is None:
+            return item
+        media = media_by_path.get(item.media.path)
+        if media is None:
+            raise MediaError("Vuelve a importar el medio copiado antes de pegar.")
+        return replace(item, media=media)
 
     def independent(item):
         if not item.group_id:
@@ -67,7 +76,8 @@ def paste_blocks(edit, copied, position):
         clips = edit.clips
         while inside_video_group(clips, index):
             index += 1
-        result = edit.with_clips((*clips[:index], *map(independent, copied.videos), *clips[index:]))
+        videos = (independent(current(clip)) for clip in copied.videos)
+        result = edit.with_clips((*clips[:index], *videos, *clips[index:]))
         result.validate()
         return result, tuple(("video", index + i) for i in range(len(copied.videos)))
 
@@ -82,13 +92,13 @@ def paste_blocks(edit, copied, position):
         if start >= duration or start + length > duration + 1e-8:
             raise MediaError("Elige un punto anterior para que los bloques quepan completos en el video.")
         if kind == "audio":
-            if lane >= len(tracks) or (tracks[lane].name, tracks[lane].media) != (source.name, source.media):
+            if lane >= len(tracks) or (tracks[lane].name, tracks[lane].media) != (source.name, current(source).media):
                 raise MediaError("Cambió la pista de audio de origen. Vuelve a copiar los bloques.")
             track = tracks[lane]
             name = audio_track_name(track, lane)
             if track.locked:
                 raise MediaError(f"Desbloquea «{name}» para pegar.")
-            part = replace(item, start=start)
+            part = replace(current(item), start=start)
             if overlaps(part, track.clips):
                 raise MediaError(f"Hay audio en «{name}». Elige un espacio libre para pegar.")
             additions.setdefault(lane, []).append(independent(part))
@@ -101,7 +111,7 @@ def paste_blocks(edit, copied, position):
         elif kind == "title":
             new = replace(item, start=start, end=start + (item.end - item.start))
         else:
-            new = replace(item, start=start)
+            new = replace(current(item), start=start)
         if kind != "subtitle":
             if any(replace(entry, group_id=new.group_id) == new for entry in row):
                 raise MediaError("Ya hay una copia idéntica en ese punto. Mueve el cabezal para pegar.")

@@ -244,7 +244,8 @@ def _background(tools, media, mode, cancel, progress, settings, sample=None):
             raise MediaError("El video cambió durante el procesamiento. Vuelve a importarlo.")
 
     if sample is None:
-        key = f"matte-v2:{HUMAN.revision}:{edge}:{fps_limit}:{quality}"
+        # Los WebM de la caché anterior podían contener cualquier flujo de la fuente.
+        key = f"matte-v3:{HUMAN.revision}:{edge}:{fps_limit}:{quality}:audio:{media.audio_index}"
         if settings != DEFAULT_MATTE_SETTINGS:
             key += f":mask:{settings.edge_smoothing}:{settings.stabilization}"
         digest = hashlib.sha256(key.encode("ascii"))

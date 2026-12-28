@@ -179,15 +179,12 @@ def _walk_files(root, *, skip_data=False):
     found = []
     for current, directories, files in os.walk(root, topdown=True, followlinks=False):
         current_path = Path(current)
-        if skip_data and current_path == root and "datos" in directories:
-            datos = root / "datos"
-            if datos.is_symlink() or datos.is_junction():
-                raise MediaError("La carpeta datos de la copia no puede ser un enlace o una unión.")
-            directories.remove("datos")
         for name in (*directories, *files):
             path = current_path / name
             if path.is_symlink() or path.is_junction():
                 raise MediaError("El paquete o la copia contiene enlaces o uniones no permitidas.")
+        if skip_data and current_path == root:
+            directories[:] = [name for name in directories if name.casefold() != "datos"]
         for name in files:
             path = current_path / name
             if not path.is_file():
@@ -294,12 +291,12 @@ def _copy_verified(source, destination, size, expected, cancel, advance=None, la
     _hash_file(destination, size, expected, cancel, None, label)
 
 
-def _disk_free(path):
+def _disk_info(path):
     probe = Path(path)
     while not probe.exists() and probe.parent != probe:
         probe = probe.parent
     try:
-        return shutil.disk_usage(probe).free
+        return probe.stat().st_dev, shutil.disk_usage(probe).free
     except OSError as error:
         raise MediaError("No se pudo comprobar el espacio disponible para la actualización.") from error
 
@@ -392,9 +389,10 @@ def plan_local_update(package, target, *, data_root=None, current_version=None, 
     backup_bytes = sum(path.stat().st_size for _, path in backup_files if not path.is_symlink())
     settings_bytes = settings_path.stat().st_size if settings_path.is_file() else 0
     required = total + backup_bytes + settings_bytes
-    free_target = _disk_free(target)
-    free_workspace = _disk_free(workspace)
-    if free_target < total or free_workspace < backup_bytes + settings_bytes:
+    target_device, free_target = _disk_info(target)
+    workspace_device, free_workspace = _disk_info(workspace)
+    if (free_target < total or free_workspace < backup_bytes + settings_bytes
+            or target_device == workspace_device and min(free_target, free_workspace) < required):
         raise MediaError(
             f"No hay espacio suficiente para la actualización. Se requieren {required} bytes y hay "
             f"{min(free_target, free_workspace)} bytes libres.")
@@ -443,38 +441,66 @@ def _write_json(path, record):
 
 def _copy_restore(source, destination, expected_size, expected_hash):
     destination.parent.mkdir(parents=True, exist_ok=True)
+    staging = destination.with_name(f".{destination.name}.restaurar-{uuid4().hex}.tmp")
     try:
-        staging = destination.with_name(f".{destination.name}.restaurar-{uuid4().hex}.tmp")
         with source.open("rb") as original, staging.open("xb") as output:
             shutil.copyfileobj(original, output)
             output.flush()
             os.fsync(output.fileno())
+        _hash_file(staging, expected_size, expected_hash, None, None, destination.name)
         staging.replace(destination)
     except OSError as error:
         raise MediaError(f"No se pudo restaurar {destination.name} desde la copia de seguridad.") from error
-    _hash_file(destination, expected_size, expected_hash, None, None, destination.name)
+    finally:
+        staging.unlink(missing_ok=True)
 
 
 def _restore_from_marker(marker, marker_path):
     target = Path(marker["target"])
     backup_dir = Path(marker["backup_dir"])
     previous_dir = backup_dir / "anterior"
-    old_files = {item["path"]: item for item in marker["old_files"]}
+    workspace = marker_path.absolute().parent
+    data_root = workspace.parent.parent
+    if (marker.get("version") != 1 or not target.is_absolute() or not target.is_dir()
+            or target.is_symlink() or target.is_junction() or backup_dir.parent != workspace / "backups"
+            or any(not folder.is_dir() or folder.is_symlink() or folder.is_junction()
+                   for folder in (workspace.parent, workspace, backup_dir.parent, backup_dir, previous_dir))):
+        raise MediaError("No se pudo confirmar el destino o el respaldo de la actualización pendiente.")
+    _data_root_for(target, deployment_mode(target), data_root)
+    config_backup = marker.get("config_backup")
+    config_size = config_hash = None
+    if config_backup:
+        config_backup = Path(config_backup)
+        settings_path = _safe_target_path(data_root, "components/settings.ini")
+        if (Path(marker["settings_path"]) != settings_path
+                or config_backup.parent != backup_dir / "configuracion"
+                or not _safe_target_path(backup_dir, f"configuracion/{config_backup.name}").is_file()):
+            raise MediaError("No se pudo confirmar el respaldo de la configuración.")
+        if "config_size" in marker or "config_sha256" in marker:
+            if (type(marker.get("config_size")) is not int or marker["config_size"] < 0
+                    or not isinstance(marker.get("config_sha256"), str)
+                    or SHA256_PATTERN.fullmatch(marker["config_sha256"]) is None):
+                raise MediaError("No se pudo confirmar el respaldo de la configuración.")
+            config_size, config_hash = marker["config_size"], marker["config_sha256"]
+    # Path conserva la comparación de nombres propia de Windows al cruzar el respaldo y el paquete.
+    old_files = {Path(item["path"]): item for item in marker["old_files"]}
     for item in marker["new_files"]:
         relative = _valid_relative_path(item["path"])
-        destination = target / Path(*PurePosixPath(relative).parts)
-        if relative in old_files:
-            old = old_files[relative]
-            _copy_restore(previous_dir / Path(*PurePosixPath(relative).parts), destination,
-                          old["size"], old["sha256"])
-            for parent in destination.parents:
-                if parent == target:
-                    break
+        destination = _safe_target_path(target, relative)
+        old = old_files.get(Path(relative))
+        if old is not None:
+            if destination.is_file():
                 try:
-                    parent.rmdir()
-                except OSError:
-                    break
+                    _hash_file(destination, old["size"], old["sha256"], None)
+                except MediaError:
+                    pass
+                else:
+                    continue
+            source = _safe_target_path(previous_dir, _valid_relative_path(old["path"]))
+            _copy_restore(source, destination, old["size"], old["sha256"])
         elif destination.is_file():
+            if "sha256" in item:
+                _hash_file(destination, item["size"], item["sha256"], None)
             destination.unlink()
             for parent in destination.parents:
                 if parent == target:
@@ -483,11 +509,16 @@ def _restore_from_marker(marker, marker_path):
                     parent.rmdir()
                 except OSError:
                     break
-    config_backup = marker.get("config_backup", "")
-    settings_path = Path(marker["settings_path"]) if marker.get("settings_path") else None
-    if config_backup and settings_path is not None and Path(config_backup).is_file():
-        settings_path.parent.mkdir(parents=True, exist_ok=True)
-        settings_path.write_bytes(Path(config_backup).read_bytes())
+    if config_backup:
+        if config_size is not None:
+            current = settings_path.read_bytes() if settings_path.is_file() else None
+            if (current is None or len(current) != config_size
+                    or hashlib.sha256(current).hexdigest() != config_hash):
+                _copy_restore(config_backup, settings_path, config_size, config_hash)
+        else:
+            contents = config_backup.read_bytes()
+            if not settings_path.is_file() or settings_path.read_bytes() != contents:
+                _copy_restore(config_backup, settings_path, len(contents), hashlib.sha256(contents).hexdigest())
     if marker.get("previous_version"):
         version_path = target / "version.txt"
         try:
@@ -511,11 +542,11 @@ def recover_pending_update(data_root):
         if marker_path.is_symlink() or marker_path.is_junction() or not marker_path.is_file():
             continue
         try:
-            marker = json.loads(marker_path.read_text(encoding="utf-8"))
+            marker = json.loads(marker_path.read_text(encoding="utf-8"), object_pairs_hook=_unique_object)
             if not isinstance(marker, dict) or marker.get("format") != "mi-video-studio-actualizacion-pendiente":
                 continue
             _restore_from_marker(marker, marker_path)
-        except (OSError, ValueError, KeyError, MediaError) as error:
+        except (OSError, ValueError, KeyError, TypeError, MediaError) as error:
             raise MediaError(f"No se pudo recuperar una actualización pendiente: {error}") from error
         recovered.append(str(marker.get("previous_version", "")))
     return tuple(recovered)
@@ -531,6 +562,15 @@ def activate_local_update(plan, *, cancel=None, progress=None, verifier=None):
         raise MediaError("La carpeta de destino ya no está disponible.")
     if installed_version(plan.target) != plan.previous_version:
         raise MediaError("La versión instalada cambió después de revisar la actualización. Vuelve a planificarla.")
+    if deployment_mode(plan.target) != plan.target_mode:
+        raise MediaError("El modo de instalación cambió. Vuelve a revisar la actualización.")
+    _data_root_for(plan.target, plan.target_mode, plan.data_root)
+    _safe_target_path(plan.data_root, "components/settings.ini")
+    for folder in (plan.workspace.parent, plan.workspace, plan.workspace / "backups"):
+        if folder.is_symlink() or folder.is_junction():
+            raise MediaError("La carpeta de respaldo no admite enlaces o uniones.")
+    if any(plan.workspace.glob("pending-*.json")):
+        raise MediaError("Hay una actualización pendiente de recuperación. Recupérala antes de continuar.")
     token = uuid4().hex
     backup_dir = plan.workspace / "backups" / f"{token}-{plan.previous_version}"
     previous_dir = backup_dir / "anterior"
@@ -586,6 +626,11 @@ def activate_local_update(plan, *, cancel=None, progress=None, verifier=None):
                 config_backup = diagnostics.backup_preferences(plan.settings_path, config_dir)
             except OSError as error:
                 raise MediaError(f"No se pudo respaldar la configuración compatible. {error}") from error
+        _check(cancel)
+        backed_up = {Path(relative) for relative in plan.backup_files}
+        for item in plan.files:
+            if _safe_target_path(plan.target, item.path).exists() != (Path(item.path) in backed_up):
+                raise MediaError("Los archivos de destino cambiaron. Vuelve a revisar la actualización.")
         marker_data = {
             "format": "mi-video-studio-actualizacion-pendiente",
             "version": 1,
@@ -594,14 +639,16 @@ def activate_local_update(plan, *, cancel=None, progress=None, verifier=None):
             "previous_version": plan.previous_version,
             "new_version": plan.new_version,
             "old_files": old_files,
-            "new_files": [{"path": item.path} for item in plan.files],
+            "new_files": [{"path": item.path, "size": item.size, "sha256": item.sha256} for item in plan.files],
             "settings_path": str(plan.settings_path),
             "config_backup": str(config_backup) if config_backup is not None else "",
         }
+        if config_backup is not None:
+            contents = config_backup.read_bytes()
+            marker_data["config_size"] = len(contents)
+            marker_data["config_sha256"] = hashlib.sha256(contents).hexdigest()
         _write_json(marker_path, marker_data)
         marker = marker_data
-        _check(cancel)
-        created_dirs = []
         try:
             for index, item in enumerate(plan.files, 1):
                 _check(cancel)
@@ -613,7 +660,6 @@ def activate_local_update(plan, *, cancel=None, progress=None, verifier=None):
                     parent = parent.parent
                 for directory in reversed(missing):
                     directory.mkdir()
-                    created_dirs.append(directory)
                 os.replace(staging / Path(*PurePosixPath(item.path).parts), destination)
                 progress(70 + int(15 * index / len(plan.files)))
             _check(cancel)
@@ -625,7 +671,9 @@ def activate_local_update(plan, *, cancel=None, progress=None, verifier=None):
                 raise MediaError("La versión activada no coincide con la versión nueva.")
             if verifier is not None:
                 verifier(plan)
+            _check(cancel)
             progress(100)
+            marker_path.unlink(missing_ok=True)
         except Exception as error:
             try:
                 _restore_from_marker(marker, marker_path)
@@ -636,7 +684,6 @@ def activate_local_update(plan, *, cancel=None, progress=None, verifier=None):
                 raise Cancelled("Actualización cancelada; se restauró la versión anterior.") from error
             raise MediaError(f"La actualización falló y se restauró la versión anterior. {error}") from error
         else:
-            marker_path.unlink(missing_ok=True)
             return UpdateResult(plan.previous_version, plan.new_version, backup_dir, config_backup,
                                 len(plan.files), plan.changes)
     except Exception:

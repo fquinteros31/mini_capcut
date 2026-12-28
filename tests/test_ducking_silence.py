@@ -35,7 +35,7 @@ class DuckingSilenceTests(unittest.TestCase):
             raise unittest.SkipTest("FFmpeg y FFprobe no disponibles")
         directory = TemporaryDirectory(prefix="mvs-pato-silencio-")
         cls.addClassCleanup(directory.cleanup)
-        cls.root = Path(directory.name)
+        cls.root = Path(directory.name).resolve()
         tools = cls.tools
         cls.base = cls.root / "base.mp4"
         cls.music_clip = cls.root / "musica.mp4"

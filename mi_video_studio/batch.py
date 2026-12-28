@@ -141,13 +141,15 @@ def export_batch(tools, entries, encoder, cancel, progress, report, *, sample=Fa
 
     inspected = {}
 
-    def probe(path, cancel):
+    def probe(path, cancel, *, audio_index=0):
         info = path.stat()
         stamp = (info.st_size, info.st_mtime_ns, info.st_dev, info.st_ino)
-        cached = inspected.get(path)
+        key = (path, audio_index)
+        cached = inspected.get(key)
         if cached is None or cached[0] != stamp:
-            cached = stamp, tools.probe(path, cancel)
-            inspected[path] = cached
+            media = tools.probe(path, cancel, audio_index=audio_index) if audio_index else tools.probe(path, cancel)
+            cached = stamp, media
+            inspected[key] = cached
         return cached[1]
 
     prepared = []

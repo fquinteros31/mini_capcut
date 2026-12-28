@@ -368,7 +368,7 @@ def _read_manifest(target):
             _decode_edit(edit, (placeholder,) * len(data["media"]), data["version"]).validate(
                 project=True, check_media=False)
         audio = data.get("media_audio")
-        if audio is None:
+        if "media_audio" not in data:
             audio_indices = (0,) * len(data["media"])
         elif (data["version"] < 35 or not isinstance(audio, list) or len(audio) != len(data["media"])
               or not all(type(value) is int and value >= 0 for value in audio)):
@@ -408,21 +408,23 @@ class MediaRequirements:
     layer_start: float = -1
     loop_end: float = 0
     audio_start: float = -1
+    audio_index: int = 0
 
     def accepts(self, media):
         return ((self.video_end == 0 or media.has_video and (media.still or media.duration >= self.video_end))
                 and (self.layer_start < 0 or media.has_video and
                      (self.layer_start == 0 if media.still else media.duration > self.layer_start))
                 and (self.loop_end == 0 or not media.still and media.duration + 1e-7 >= self.loop_end)
-                and (self.audio_start < 0 or media.has_audio and media.duration > self.audio_start))
+                and (self.audio_start < 0 or media.has_audio and media.duration > self.audio_start)
+                and (not self.audio_index or self.audio_index < media.audio_streams))
 
 
 def find_relinked_media(project, folder, missing, replacements, tools, cancel, progress):
     """Propone homónimos compatibles para los medios que usa el manifiesto."""
-    paths, _, data, _, version, _ = _read_manifest(Path(project).resolve(strict=True))
+    paths, _, data, _, version, audio_indices = _read_manifest(Path(project).resolve(strict=True))
     missing = set(missing)
     originals = tuple(path for path in paths if path in missing)
-    required = {path: MediaRequirements() for path in paths}
+    required = {path: MediaRequirements(audio_index=index) for path, index in zip(paths, audio_indices)}
     if data is not None:
         edit = _decode_edit(data, tuple(Media(path, 0, 0, 0, 0, False) for path in paths), version)
         for clip in edit.clips:
@@ -469,7 +471,7 @@ def find_relinked_media(project, folder, missing, replacements, tools, cancel, p
             continue
         for original in grouped[candidate.name.casefold()]:
             if required[original].accepts(media):
-                compatible[original].append(media)
+                compatible[original].append(replace(media, audio_index=required[original].audio_index))
         progress(round(index * 95 / len(found)))
     if cancel.is_set():
         raise Cancelled("Búsqueda de medios cancelada.")

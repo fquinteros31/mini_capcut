@@ -4640,7 +4640,7 @@ class InterfaceTests(QtWindowTestCase):
         tools = Tools.detect()
         self.assertIsNotNone(tools)
         with TemporaryDirectory(prefix="mvs-caption-import-") as folder:
-            root = Path(folder)
+            root = Path(folder).resolve()
             video = root / "base.mp4"
             capture([tools.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=blue:s=160x90:d=1",
                      "-c:v", "libx264", video])
@@ -6783,7 +6783,8 @@ class InterfaceTests(QtWindowTestCase):
 
     def test_multistream_audio_selector_applies_to_project_and_persists_version_35(self):
         import json
-        from PySide6.QtWidgets import QApplication
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QApplication, QMessageBox
         from mi_video_studio.projects import load_project, save_project
         from mi_video_studio.ui.main_window import MainWindow
         from mi_video_studio.ui.theme import STYLESHEET
@@ -6803,6 +6804,12 @@ class InterfaceTests(QtWindowTestCase):
             window.project_menu.checkpoints = root / "recovery"
             window.project_menu.checkpoint = root / "recovery" / "flujos.mvs"
             window.show()
+            warning_patch = patch.object(QMessageBox, "warning")
+            warning_patch.start()
+            self.addCleanup(warning_patch.stop)
+            question_patch = patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No)
+            question_patch.start()
+            self.addCleanup(question_patch.stop)
             try:
                 window.import_media([multi])
                 wait_until(lambda: window.jobs.cancel is None and bool(window.inspector.clips), timeout=15)
@@ -6816,6 +6823,21 @@ class InterfaceTests(QtWindowTestCase):
                            timeout=15)
                 self.assertEqual(window.inspector.clip_audio_stream.currentData(), 1)
                 self.assertEqual(window.inspector.currentIndex(), 0)
+                self.assertEqual(list(window.library.entries())[0].data(Qt.ItemDataRole.UserRole).audio_index, 1)
+                window.show_original(position=0)
+                wait_until(lambda: window.preview.audio_index == 1
+                           and window.preview.player.activeAudioTrack() == 1, timeout=15)
+
+                window.project_menu.undo()
+                wait_until(lambda: window.jobs.cancel is None and window.snapshot_edit().base.audio_index == 0,
+                           timeout=15)
+                self.assertEqual(window.inspector.clip_audio_stream.currentData(), 0)
+                self.assertEqual(list(window.library.entries())[0].data(Qt.ItemDataRole.UserRole).audio_index, 0)
+                window.project_menu.redo()
+                wait_until(lambda: window.jobs.cancel is None and window.snapshot_edit().base.audio_index == 1,
+                           timeout=15)
+                self.assertEqual(window.inspector.clip_audio_stream.currentData(), 1)
+                self.assertEqual(list(window.library.entries())[0].data(Qt.ItemDataRole.UserRole).audio_index, 1)
 
                 window.library.setCurrentRow(0)
                 window.audio_button.click()
@@ -6843,6 +6865,97 @@ class InterfaceTests(QtWindowTestCase):
                 self.assertEqual(loaded, project)
                 self.assertEqual(loaded.edit.base.audio_index, 1)
                 self.assertEqual(loaded.edit.audio_tracks[0].media.audio_index, 1)
+
+                window.preview.detach()
+                with patch.object(window.project_menu, "ask_pending_changes",
+                                  return_value=QMessageBox.StandardButton.Discard):
+                    window.project_menu.open(saved)
+                wait_until(lambda: window.jobs.cancel is None and window.project_menu.path == saved, timeout=15)
+                self.assertEqual(window.inspector.clip_audio_stream.currentData(), 1)
+                self.assertEqual(window.inspector.track_audio_stream.currentData(), 1)
+                self.assertEqual(window.snapshot_edit().base.audio_index, 1)
+                self.assertEqual(window.snapshot_edit().audio_tracks[0].media.audio_index, 1)
+                window.show_original(position=0)
+                wait_until(lambda: window.preview.audio_index == 1
+                           and window.preview.player.activeAudioTrack() == 1, timeout=15)
+
+                window.timeline.select_item(None)
+                window.select_clip(0)
+                window.copy_selected()
+                window.paste_selected(position=1)
+                pasted = window.snapshot_edit()
+                self.assertEqual(len(pasted.clips), 2)
+                self.assertEqual(pasted.clips[1].media.audio_index, 1)
+            finally:
+                window.project_menu.dirty = False
+                discard_and_close(window)
+                app.processEvents()
+
+    def test_multistream_selector_cancel_error_leave_confirmed_value(self):
+        from dataclasses import replace
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QApplication, QMessageBox
+        from mi_video_studio.media import Cancelled
+        from mi_video_studio.ui.main_window import MainWindow
+        from mi_video_studio.ui.theme import STYLESHEET
+
+        app = QApplication.instance() or QApplication([])
+        tools = Tools.detect()
+        with TemporaryDirectory(prefix="mvs-selector-cancelar-") as directory:
+            root = Path(directory).resolve()
+            multi = root / "dos-flujos.mkv"
+            capture([tools.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=blue:s=160x90:r=30:d=2",
+                     "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2",
+                     "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=2",
+                     "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                     "-c:a", "pcm_s16le", "-shortest", multi])
+            window = MainWindow()
+            window.setStyleSheet(STYLESHEET)
+            window.project_menu.checkpoints = root / "recovery"
+            window.project_menu.checkpoint = root / "recovery" / "flujos.mvs"
+            window.show()
+            try:
+                window.import_media([multi])
+                wait_until(lambda: window.jobs.cancel is None and bool(window.inspector.clips), timeout=15)
+                original_probe = Tools.probe
+                entered = Event()
+
+                def blocking_probe(engine, source, cancel=None, *, audio_index=0):
+                    if Path(source) == multi and audio_index == 1:
+                        entered.set()
+                        deadline = time.monotonic() + 8
+                        while time.monotonic() < deadline and not (cancel is not None and cancel.is_set()):
+                            time.sleep(0.01)
+                        raise Cancelled("Comprobación de flujo cancelada.")
+                    if audio_index:
+                        return original_probe(engine, source, cancel, audio_index=audio_index)
+                    return original_probe(engine, source, cancel)
+
+                with patch.object(Tools, "probe", blocking_probe):
+                    window.inspector.clip_audio_stream.setCurrentIndex(1)
+                    wait_until(entered.is_set, timeout=10)
+                    self.assertEqual(window.inspector.clip_audio_stream.currentData(), 0)
+                    self.assertIsNotNone(window.jobs.cancel)
+                    window.jobs.cancel.set()
+                    wait_until(lambda: window.jobs.cancel is None, timeout=10)
+                self.assertEqual(window.snapshot_edit().base.audio_index, 0)
+                self.assertEqual(window.inspector.clip_audio_stream.currentData(), 0)
+                self.assertEqual(list(window.library.entries())[0].data(Qt.ItemDataRole.UserRole).audio_index, 0)
+
+                def changed_probe(engine, source, cancel=None, *, audio_index=0):
+                    result = (original_probe(engine, source, cancel, audio_index=audio_index) if audio_index
+                              else original_probe(engine, source, cancel))
+                    if Path(source) == multi and audio_index == 1:
+                        return replace(result, width=result.width + 2)
+                    return result
+
+                with patch.object(Tools, "probe", changed_probe), patch.object(QMessageBox, "warning") as warning:
+                    window.inspector.clip_audio_stream.setCurrentIndex(1)
+                    wait_until(lambda: window.jobs.cancel is None and warning.called, timeout=10)
+                self.assertIn("cambió", warning.call_args.args[2])
+                self.assertEqual(window.snapshot_edit().base.audio_index, 0)
+                self.assertEqual(window.inspector.clip_audio_stream.currentData(), 0)
+                self.assertEqual(list(window.library.entries())[0].data(Qt.ItemDataRole.UserRole).audio_index, 0)
             finally:
                 window.project_menu.dirty = False
                 discard_and_close(window)

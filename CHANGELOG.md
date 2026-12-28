@@ -1,5 +1,14 @@
 # Cambios
 
+## 0.14.0 · Portable e instalador
+
+- Edición sobre el video con subtítulos, títulos, varias superposiciones, chroma, opacidad, movimiento, efectos por clip, transiciones y perfiles de marca con plantillas.
+- Audio ampliado con varias pistas, mezclador, medidor de niveles, normalización, reducción de ruido, atenuación con voz, eliminación de silencios, separación de audio, exportación WAV y selector de flujos de audio por medio en proyectos de formato 35.
+- Exportación MP4 con perfiles para redes, tamaño personalizado, calidad o bitrate, revisión previa, respaldo CPU ante fallos de Quick Sync, lotes con perfiles y reintento de fallidos.
+- Subtítulos con búsqueda y reemplazo, división y unión de filas, escucha por tramo, revisión de legibilidad, estilos personalizados, importación y exportación SRT, VTT y ASS, alineación y transcripción por pista.
+- IA local con Whisper Small, Base, Tiny y Medium, PP-HumanSeg, recortes persistentes, caché separada por flujo de audio y asistente local opcional con Ollama.
+- Mantenimiento y distribución: catálogo y reparación de componentes, diagnóstico y soporte, espacio y mantenimiento seguro, traslado sin internet de modelos y preferencias, actualización local recuperable y limpieza expresa de paquetes anteriores.
+
 ## 0.14.0-prueba.1 · Portable de prueba
 
 - El editor de subtítulos incorpora búsqueda y reemplazo, división y unión de filas, escucha por tramo y revisión de legibilidad. Permite guardar SRT, VTT y ASS.

@@ -132,6 +132,13 @@ class AudioExportTests(unittest.TestCase):
                     manifest.write_text(json.dumps(damaged), encoding="utf-8")
                     with self.assertRaisesRegex(MediaError, "flujos de audio|versión 35"):
                         load_project(manifest, self.tools, Event(), lambda _: None)
+            for version in (34, 35):
+                with self.subTest(version=version, audio=None):
+                    manifest.write_text(json.dumps(record | {"version": version, "media_audio": None}),
+                                        encoding="utf-8")
+                    with self.assertRaisesRegex(MediaError, "flujos de audio|versión 35"):
+                        load_project(manifest, self.tools, Event(), lambda _: None)
+            manifest.write_text(json.dumps(record), encoding="utf-8")
             missing = root / "flujo-inexistente.mvs"
             missing.write_text(json.dumps(record | {"media_audio": [2]}), encoding="utf-8")
             with self.assertRaisesRegex(MediaError, "flujo de audio"):

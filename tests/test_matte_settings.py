@@ -39,7 +39,7 @@ class MatteSettingsTests(unittest.TestCase):
             tools = SimpleNamespace(ffmpeg="fixture", probe=probe)
             mode = next(iter(ai_runtime.MODES))
             edge, fps, quality = ai_runtime.MODES[mode]
-            key = f"matte-v2:{ai_runtime.HUMAN.revision}:{edge}:{fps}:{quality}".encode("ascii")
+            key = f"matte-v3:{ai_runtime.HUMAN.revision}:{edge}:{fps}:{quality}:audio:0".encode("ascii")
             previous = cache / f"{hashlib.sha256(key + source.read_bytes()).hexdigest()}.webm"
             cache.mkdir()
             previous.write_text("8", encoding="utf-8")

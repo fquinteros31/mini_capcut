@@ -10,9 +10,10 @@ from mi_video_studio.audio_tracks import AudioPart
 from mi_video_studio.block_copy import copy_blocks, paste_blocks
 from mi_video_studio.groups import clean_groups, groups, set_group
 from mi_video_studio.trim import remove_blocks, remove_interval
-from mi_video_studio.media import Media, MediaError
+from mi_video_studio.media import Media, MediaError, Tools, capture
 from mi_video_studio.overlay_geometry import OverlayLoop, overlay_span
-from mi_video_studio.projects import Marker, MissingMedia, Project, load_project, save_project
+from mi_video_studio.projects import (Marker, MissingMedia, Project, find_relinked_media, load_project,
+                                      replace_media, save_project)
 from mi_video_studio.render import AudioClip, ChromaSettings, Edit, InvalidSource, Overlay
 from mi_video_studio.sequence import ClipLook, ClipTransform, Transition, VideoClip
 from mi_video_studio.subtitles import CaptionStyle, Cue, Word
@@ -373,8 +374,63 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(result.overlays[1], replace(layer, start=2))
         self.assertAlmostEqual(overlay_span(result.overlays[1], edit.duration), 1.2)
         self.assertAlmostEqual(overlay_span(replace(layer, loop=None), edit.duration), 0.6)
+        updated_media = replace(self.media, audio_index=1, audio_streams=2)
+        updated = replace_media(Project((self.media,), edit), updated_media).edit
+        result, selection = paste_blocks(updated, copied, 2, media_by_path={self.media.path: updated_media})
+        self.assertEqual(selection, (("overlay", 1),))
+        self.assertEqual(result.overlays[1], replace(layer, start=2, media=updated_media))
+        self.assertEqual(result.overlays[1].loop, layer.loop)
+        self.assertAlmostEqual(overlay_span(result.overlays[1], updated.duration), 1.2)
         with self.assertRaisesRegex(MediaError, "cubrir todo el ciclo"):
             edit.with_overlays((replace(layer, loop=OverlayLoop(0.7)),)).validate()
+
+    def test_manifest_rejects_null_audio_selection(self):
+        save_project(self.project, Project((self.media,), Edit(self.media, 0, 1)))
+        record = json.loads(self.project.read_text(encoding="utf-8"))
+        for version in (34, 35):
+            with self.subTest(version=version):
+                self.project.write_text(json.dumps(record | {"version": version, "media_audio": None}),
+                                        encoding="utf-8")
+                with self.assertRaisesRegex(MediaError, "flujos de audio|versión 35"):
+                    load_project(self.project, self, Event(), lambda _: None)
+
+    def test_relinking_checks_audio_stream_count_and_applies_selected_index(self):
+        tools = Tools.detect()
+        if tools is None:
+            self.skipTest("FFmpeg y FFprobe no disponibles")
+        with TemporaryDirectory(prefix="mvs-revincular-flujos-") as directory:
+            root = Path(directory).resolve()
+            folder = root / "nueva"
+            mono_dir, multi_dir = folder / "uno", folder / "dos"
+            mono_dir.mkdir(parents=True)
+            multi_dir.mkdir(parents=True)
+            mono, multi = mono_dir / "Toma.mkv", multi_dir / "Toma.mkv"
+            capture([tools.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=green:s=160x90:r=30:d=2",
+                     "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2",
+                     "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                     "-c:a", "pcm_s16le", "-shortest", mono])
+            capture([tools.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=blue:s=160x90:r=30:d=2",
+                     "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2",
+                     "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=2",
+                     "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                     "-c:a", "pcm_s16le", "-shortest", multi])
+            missing_default = root / "viejo" / "a" / "Toma.mkv"
+            missing_second = root / "viejo" / "b" / "Toma.mkv"
+            first = Media(missing_default, 2, 160, 90, 30, True, audio_index=0, audio_streams=2)
+            second = replace(first, path=missing_second, audio_index=1)
+            edit = Edit(first, 0, 1.5, edge=0, sound=AudioClip(second, 0, 1.5))
+            manifest = save_project(root / "flujos.mvs", Project((first, second), edit))
+            options = find_relinked_media(manifest, folder, (missing_default, missing_second), {}, tools,
+                                          Event(), lambda _: None)
+            self.assertEqual({(media.path, media.audio_index) for media in options[missing_default]},
+                             {(mono.resolve(), 0), (multi.resolve(), 0)})
+            self.assertEqual([(media.path, media.audio_index) for media in options[missing_second]],
+                             [(multi.resolve(), 1)])
+            loaded = load_project(manifest, tools, Event(), lambda _: None,
+                                  {missing_default: mono, missing_second: multi})
+            self.assertEqual((loaded.edit.base.audio_index, loaded.edit.sound.media.audio_index), (0, 1))
+            self.assertEqual((loaded.edit.base.path, loaded.edit.sound.media.path),
+                             (mono.resolve(), multi.resolve()))
 
     def test_project_rejects_invalid_chroma_settings_and_requires_version_14(self):
         settings = {"color": "#FF00FF", "similarity": 9, "blend": 4}

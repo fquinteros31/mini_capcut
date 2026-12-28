@@ -4,6 +4,7 @@ from pathlib import Path
 
 from mi_video_studio.block_copy import copy_blocks, paste_blocks
 from mi_video_studio.media import Media, MediaError
+from mi_video_studio.projects import Project, replace_media
 from mi_video_studio.render import AudioClip, Edit, Overlay
 from mi_video_studio.sequence import ClipLook, Transition, VideoClip
 from mi_video_studio.subtitles import Cue, Word
@@ -66,6 +67,26 @@ class TrimTests(unittest.TestCase):
         self.assertEqual(result.cues[0].start, 0)
         self.assertEqual(result.sound.clips[1].start, 0)
         self.assertEqual(result.extra_audio[0].clips[1].start, 1)
+
+    def test_paste_after_changing_audio_stream_uses_current_media(self):
+        source = replace(self.edit.base, audio_streams=2, audio_index=0)
+        selected = replace(source, audio_index=1)
+        sound = AudioClip(source, 1, 1, source_start=1, name="Voz")
+        layer = Overlay(source, 1, 1)
+        edit = Edit(source, 0, 4, edge=0, sound=sound, overlay=layer)
+        updated = replace_media(Project((source,), edit), selected).edit
+        copied = copy_blocks(edit, {("audio", 0), ("overlay", 0)})
+        with self.assertRaisesRegex(MediaError, "Vuelve a importar"):
+            paste_blocks(updated, copied, 3, media_by_path={})
+        result, selected_blocks = paste_blocks(updated, copied, 3, media_by_path={source.path: selected})
+        self.assertEqual(set(selected_blocks), {("audio", 1), ("overlay", 1)})
+        self.assertEqual(result.sound.clips[1].media, selected)
+        self.assertEqual(result.overlays[1].media, selected)
+        self.assertEqual((result.sound.clips[1].start, result.overlays[1].start), (3, 3))
+        videos = copy_blocks(edit, {("video", 0)})
+        pasted, indices = paste_blocks(updated, videos, 1, media_by_path={source.path: selected})
+        self.assertEqual(indices, (("video", 1),))
+        self.assertTrue(all(clip.media == selected for clip in pasted.clips))
 
     def test_left_cut_all_tracks_preserves_source_positions_and_aligns_at_zero(self):
         revised = cut_at_head(self.edit, 2, from_left=True)

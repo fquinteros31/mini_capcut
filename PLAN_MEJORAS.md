@@ -4,13 +4,15 @@ Revisión del código fuente local del 14 de diciembre de 2026. El código revis
 
 ## Cómo empezar
 
-**A01–A08, B01–B08, C01–C07, D01–D07, E01–E10 y F01–F06 implementadas. Quedan pendientes la evaluación visual en movimiento de D04, la validación con voz chilena de D05 y la evaluación independiente de narración, aceleradores y segmentación de F06. F07 tiene preparada la política segura de limpieza y revisión de empaquetado; solo se completará al solicitar distribución y probar Windows limpio.**
+**Pruebas del 28 de diciembre de 2026.** Las fases A–E y F01–F06 están implementadas y probadas. La regresión completa con `scripts/test.ps1 -Offscreen` ejecutó 368 pruebas: 363 aprobadas y 5 de IA opcional omitidas; después pasaron las 8 pruebas de `tests/test_ai.py` con `MVS_TEST_AI=1`, incluidas esas 5. Siguen pendientes la evaluación visual en movimiento de D04, la validación con voz chilena de D05 y la evaluación independiente de narración, aceleradores y segmentación de F06. F07 requiere una solicitud de distribución y pruebas en Windows limpio.
 
 **Ajustes solicitados antes de continuar D03.** La biblioteca del proyecto permite quitar un medio en uso con confirmación y Deshacer. Los menús de medios y bloques ofrecen el acceso al recorte de personas y al chroma verde. El menú de la fila de una capa permite quitar esa capa. Una superposición añadida al final se coloca antes para que quede visible. El monitor refresca el montaje al salir del lienzo y al mover el cabezal. La línea de tiempo tiene reproducción y pausa de la edición. El atajo Esc actúa también con la ventana de video en pantalla completa. Estos ajustes amplían C02, C03 y C04 y aprovechan el chroma de D03. D04 conserva las mejoras de calidad del recorte.
 
-Texto que se puede pegar al siguiente modelo, sustituyendo el identificador cuando corresponda.
+Solicitudes separadas según `AGENTS.md`. Sustituir el identificador por la ficha elegida.
 
-> Lee AGENTS.md, PROJECT_STATE.md y la introducción de PLAN_MEJORAS.md. Continúa por C03. Lee la ficha, sus dependencias y el código actual. Reproduce el defecto, implementa el cambio y verifica sus casos de regresión. Si el alcance permite completar otra ficha relacionada, continúa en orden de dependencia y verifica cada una antes de darla por terminada. Respeta los proyectos antiguos, los originales y el trabajo existente. Al terminar actualiza PROJECT_STATE.md y cada ficha trabajada.
+> Implementa la ficha [ID] siguiendo AGENTS.md. Revisa el diff y deja los casos pendientes y los archivos de prueba en PROJECT_STATE.md.
+
+> Ejecuta las pruebas pendientes indicadas en PROJECT_STATE.md. Añade o ajusta los casos necesarios, corrige los fallos menores relacionados, repite las pruebas afectadas y actualiza el estado y las fichas.
 
 | Orden | Prioridad y resultado | Fichas |
 |---|---|---|
@@ -22,11 +24,11 @@ Texto que se puede pegar al siguiente modelo, sustituyendo el identificador cuan
 | F | P1 en mantenimiento y P2 en opciones nuevas. Componentes, diagnóstico y distribución | [F01–F07](#fase-f) |
 | G | Verificación por flujo de uso, compatibilidad y cierre | [Pruebas y entrega](#fase-g) |
 
-Se puede adelantar F01 para aislar las pruebas. F02 requiere una decisión de producto. F07 solo se ejecuta si se pide preparar una distribución. El orden es una recomendación técnica. Las solicitudes posteriores del usuario mandan.
+F01 ya aísla las pruebas y F02 permite editar sin modelos de IA. F07 solo se ejecuta si se pide preparar una distribución.
 
 ### Lectura breve para un modelo con poco contexto
 
-Hay 47 fichas. No es necesario cargar el plan entero en cada sesión. Leer las reglas, el contrato, la ficha elegida, sus dependencias y la sección G. Para extraer solo una ficha desde la raíz, cambiar el valor de `$id` en este bloque de PowerShell.
+Hay 47 fichas. Leer las reglas, el contrato, la ficha elegida y sus dependencias. Consultar la sección G al preparar las pruebas. Para extraer solo una ficha desde la raíz, cambiar el valor de `$id` en este bloque de PowerShell.
 
 ```powershell
 $id = 'A01'
@@ -51,12 +53,12 @@ Si la sesión termina con trabajo parcial, dejar escrito qué prueba sigue falla
 
 1. Agrupar cambios pequeños y relacionados en una misma entrega. Si una ficha contiene varios pasos grandes, avanzar por entregas comprobables y anotar lo pendiente. No modificar dos áreas grandes a la vez. No coordinar dos agentes sobre los mismos archivos.
 2. Las rutas Python son relativas a `mi_video_studio/`, excepto `tests/`, `scripts/` y `packaging/`, que parten de la raíz. Los nombres de funciones son los puntos de búsqueda. Las líneas pueden cambiar. Los módulos marcados «nuevo» son propuestas, comprobar antes si ya existen.
-3. Esta carpeta no tenía repositorio Git detectable en la revisión. Antes de editar, conservar una copia local de los archivos que se van a tocar en una carpeta de trabajo única con sus rutas relativas. Si después hay Git, revisar el estado y preservar cambios ajenos. Para revertir, deshacer solo el cambio propio. No restaurar la carpeta completa ni sobrescribir un proyecto creado en un formato posterior.
+3. Usar el historial de Git, revisar el estado y preservar cambios ajenos. Evitar copias de respaldo del código por cada cambio. Conservar las recuperaciones de proyectos y deshacer solo cambios propios.
 4. Usar el Python de `.venv`, FFmpeg y FFprobe de `.components/ffmpeg/bin`, el proceso de IA existente y modelos locales verificados. Mantener Python, PySide6, Qt Multimedia, FFmpeg y ASS. Ninguna ficha básica necesita instalar dependencias. Pedir autorización antes de nuevas dependencias o cambios de sistema. Nada de procesamiento remoto, descargas silenciosas ni cambios de configuración global.
 5. El dominio recibe datos y devuelve resultados o `MediaError`. La UI muestra el resultado y pide confirmación. Mantener los modelos inmutables y usar `dataclasses.replace`. No acceder a widgets desde un hilo de trabajo. Usar `media.capture` o `media.popen` con listas de argumentos, comprobar retorno y resultado, propagar `Cancelled` antes de capturar `MediaError`.
 6. Mantener separados medios, proyectos, modelos, biblioteca, caché y exportaciones. Resolver y proteger destinos con `protect_sources`, también ante alias del mismo archivo. Publicar desde un temporal en el mismo volumen con `publish_output` tras validar y comprobar cancelación. Limpiar solo temporales propios sin seguir enlaces. Un fallo o cancelación conserva el destino previo.
-7. No generar instalador, portable, ZIP de fuente ni manuales. No ejecutar `scripts/verify_distribution.ps1` como prueba ordinaria. Actualmente puede retirar paquetes antiguos. Nunca probar con el perfil, recuperaciones, biblioteca o proyectos reales del usuario.
-8. Ejecutar las pruebas dirigidas juntas al cerrar cada bloque de cambios relacionados. Ejecutar la regresión completa al cerrar una fase, antes de entregar una compilación para probar, o cuando el bloque modifique código compartido de alto impacto como guardado, reloj del montaje o exportación. Una corrección aislada puede verificarse con el caso afectado y quedar cubierta por la siguiente regresión de bloque.
+7. Generar instalador, portable, ZIP de fuente o manuales solo por solicitud expresa. Reservar `scripts/verify_distribution.ps1` para distribución. La limpieza es independiente y requiere una acción expresa. Nunca probar con el perfil, recuperaciones, biblioteca o proyectos reales del usuario.
+8. Por defecto, implementar y revisar el diff en una solicitud. Dejar la creación, modificación y ejecución de pruebas y la comprobación manual para cuando el usuario pida probar. Si pide ambas fases juntas, hacerlas en la misma solicitud. En la fase de pruebas, agrupar los casos dirigidos por bloque y ejecutar la regresión completa al cerrar una fase, antes de entregar una compilación o cuando cambien el guardado, el reloj del montaje o la exportación.
 
 ### Mapa de lo que ya funciona
 
@@ -389,6 +391,8 @@ Pasaron 94 pruebas dirigidas: cinco nuevas de efectos y movimiento más 25 de pr
 
 ### [x] E05 · Extraer y organizar audio
 
+**Pruebas del 28 de diciembre de 2026.** Se ampliaron `tests/test_audio_export.py`, `test_projects.py`, `test_trim.py`, `test_ai.py` y `test_ui.py`; se reutilizó una muestra sintética de dos tonos (440 y 880 Hz) en las pruebas con medios reales y Qt. Pasaron los casos de tonos por flujo, rechazo de `media_audio` nulo en versiones 34 y 35, revinculación con homónimos de uno y dos flujos, pegado tras cambiar de flujo, capa repetida con su ciclo, caché de recortes separada por flujo sin borrar los WebM anteriores, monitor Qt con la pista elegida, cancelación y error del selector conservando el valor confirmado, Deshacer/Rehacer y reapertura. Se corrigió que la pista inicial de Qt no se reasignara durante la carga de un solo flujo. Forma parte de la regresión completa con 368 pruebas ejecutadas (363 aprobadas y 5 de IA opcional omitidas) y de las 8 pruebas de `test_ai.py` con `MVS_TEST_AI=1`, todas aprobadas.
+
 **Implementada y verificada el 26 de diciembre de 2026.** `audio_export.py` reutiliza `render.extract_edit_voice` con `stereo=True` y `processed=True` para publicar un WAV estéreo de 48 kHz en un temporal vecino verificado y proteger los originales. **Proyecto → Exportar audio WAV…** permite elegir mezcla completa, video principal o una pista, y un intervalo con tiempos o marcadores; el diálogo explica qué ajustes incluye cada fuente.
 
 **Separar audio del clip** en el menú de un clip principal crea una pista de audio nueva con el tramo en su posición exacta y el volumen del clip, y silencia la fuente para impedir la duplicación. Es una operación atómica con Deshacer; rechaza fotos, clips sin audio, transiciones y velocidades distintas de 1×, y conserva intactas las pistas existentes, incluidas las bloqueadas.
@@ -434,6 +438,8 @@ Pasaron 38 pruebas dirigidas: tres nuevas de perfiles, plantillas, render en 9:1
 El tamaño personalizado par se aplica en `Edit.dimensions`, validación, vista previa escalada, inspector, perfiles guardados, serialización `.mvs` versión 34 y lotes. Pasaron 91 pruebas dirigidas: seis nuevas de opciones, perfiles, estimación, exportación 1080 × 1920 con FFprobe y decodificación, cancelación, respaldo CPU y lotes; tres nuevas de interfaz para opciones exclusivas, espacio, reescalado de foto pequeña e inspector; y regresiones de exportación, revisión, lotes, proyectos, copia de proyectos y perfiles guardados. No se ejecutó la regresión completa ni una exportación real con Quick Sync usando los nuevos modos.
 
 ### [x] E10 · Cola de exportación y versiones del mismo proyecto
+
+**Pruebas del 28 de diciembre de 2026.** `tests/test_batch.py` exporta en lote dos proyectos con el mismo archivo de dos tonos y flujos distintos, repite un índice en otro proyecto y añade un proyecto con índice inexistente. Se comprobaron las frecuencias 440 y 880 Hz de cada MP4, que la inspección se cachee por ruta y flujo, que el índice inexistente falle de forma aislada sin detener el lote y que el archivo original permanezca intacto. Forma parte de la regresión completa: 368 pruebas ejecutadas, 363 aprobadas y 5 de IA opcional omitidas; las 8 de `test_ai.py` con `MVS_TEST_AI=1` pasaron después.
 
 **Implementada y verificada el 26 de diciembre de 2026.** `batch.py` define `BatchRequest` y entradas con perfil capturado al encolar. `plan_batch` admite solicitudes por combinación de proyecto y perfil, conserva el nombre clásico para el formato del proyecto y reserva nombres por destino con sufijos ante coincidencias o archivos existentes. `export_batch` aplica el perfil solo en memoria sobre la edición cargada, elige el codificador del perfil cuando existe, conserva el `.mvs` intacto y ofrece progreso y tiempo por trabajo. `retry_failed` replanifica únicamente los trabajos fallidos con nombres libres.
 
@@ -488,6 +494,8 @@ Pasaron 15 pruebas dirigidas: siete nuevas de dominio (incluido chequeo real de 
 
 ### [x] F06 · Traslado sin internet y actualizaciones controladas
 
+**Pruebas del 28 de diciembre de 2026.** `tests/test_local_updates.py` cubre con carpetas ficticias aisladas el espacio insuficiente para la suma de preparación y respaldo en el mismo volumen, el cálculo independiente entre volúmenes distintos, la carpeta portable `Datos` con distinta capitalización, el rechazo del destino cambiado antes de activar (versión, modo, archivo aparecido o eliminado), la cancelación antes de crear el marcador y después de activar o verificar, la interrupción con recuperación posterior, el bloqueo por un marcador pendiente, los enlaces y uniones rechazados, el respaldo corrupto de un archivo y de las preferencias, el archivo nuevo modificado que no se elimina, la recuperación de preferencias y los nombres con distinta capitalización entre el paquete y el respaldo. Se corrigió que el marcador guarde y verifique el tamaño y la huella SHA-256 del respaldo de configuración antes de publicarlo. Forma parte de la regresión completa: 368 pruebas ejecutadas, 363 aprobadas y 5 de IA opcional omitidas; las 8 de `test_ai.py` con `MVS_TEST_AI=1` pasaron después. Quedan pendientes las pruebas reales en Windows limpio y la evaluación independiente de narración, aceleradores y segmentación.
+
 **Implementada el 26 de diciembre de 2026.** `models.py` exporta e importa paquetes de modelos separados con manifiesto de formato y versión, tamaños, huellas y rutas relativas sin datos personales. La importación verifica cada archivo contra el catálogo local confiable, rechaza modelos desconocidos, archivos sobrantes o faltantes, enlaces, uniones y rutas inválidas, comprueba espacio y bloqueo, prepara una copia temporal, valida la configuración sin ejecutar binarios del paquete y activa con rollback del conjunto anterior. `preferences_transfer.py` exporta un JSON portable con claves permitidas, tamaños y SHA-256, excluyendo rutas, recientes, favoritos, codificador de hardware y ejecutable local; la importación valida las huellas y formatos, respalda `settings.ini` antes de aplicar y conserva las claves locales no portables. **Traslado sin internet…** está disponible en Componentes, en la preparación inicial y en **Más**, y también desde `scripts/maintenance.py` con acciones separadas y confirmación para importar.
 
 `local_updates.py` y **Más → Actualización local…** revisan un paquete `actualizacion-mvs.json` de aplicación o componente: validan formato, modo, versión mínima, versión nueva posterior, cambios, archivos, tamaños, huellas, espacio y compatibilidad. La copia portable usa `datos` y `datos/.cache/updates`; la instalación usa datos y respaldos bajo `%LOCALAPPDATA%\MiVideoStudio`, fuera de la carpeta del programa, y un paquete de un modo no se aplica al otro. Antes de activar se guarda la versión anterior completa y la configuración compatible; si falla la copia, la activación o la verificación posterior, se restaura automáticamente la versión anterior. Un marcador pendiente permite recuperar en el siguiente arranque si el proceso se interrumpe. [Guía de traslado y actualización](docs/traslado-actualizacion.md).
@@ -496,7 +504,7 @@ Pasaron 40 pruebas dirigidas: trece nuevas de dominio (modelos, preferencias, ex
 
 ### [ ] F07 · Proteger la distribución y probar Windows limpio
 
-**Solo al solicitar distribución.** Revisar `scripts/verify_distribution.ps1`, que invoca `Clear-OlderReleaseArtifacts` de `scripts/release_names.ps1`. Propuesta, separar la verificación de la retirada de paquetes y dejar la limpieza como acción expresa con lista previa. Probar esa política en una carpeta ficticia con versiones anterior, actual, posterior y archivos ajenos. Conservar el instalador necesario para probar actualización.
+**Solo al solicitar distribución.** Usar `scripts/verify_distribution.ps1` para verificar. La limpieza se gestiona por separado con `scripts/clean_release_artifacts.ps1` y requiere una solicitud expresa. Conservar el instalador necesario para probar la actualización.
 
 1. Revisar `packaging/archive.py`, `installer.nsi`, `collect_notices.py`, requisitos y licencias antes de construir. Confirmar que los paquetes no incluyen medios de prueba, proyectos, registros, preferencias ni pesos personales. Comprobar versiones y avisos de terceros. No actualizar textos de versión por cambios solo de planificación.
 2. En Windows x64 limpio compatible y usuario estándar, sin Python, FFmpeg ni herramientas de desarrollo, probar instalador y portable en rutas distintas con espacios y ñ. Verificar preparación con descarga autorizada, interrupción, reanudación, modelos vinculados y modo sin red. Repetir en las versiones de Windows que se pretenda declarar compatibles.
@@ -509,8 +517,9 @@ Pasaron 7 pruebas dirigidas de empaquetado: política en carpeta ficticia con ve
 <a id="fase-g"></a>
 ## G. Protocolo de comprobación y entrega
 
-### Qué se ejecutó en esta revisión
+### Resultados de las pruebas
 
+- **Regresión completa del 28 de diciembre de 2026 (E05, E10 y F06).** Con Qt sin pantalla al 125 %, fuentes de Windows, FFmpeg y `MVS_TEST_UI=1`, `scripts/test.ps1 -Offscreen` ejecutó 368 pruebas en 394,901 s: 363 aprobadas y 5 de IA opcional omitidas. Después, las 8 pruebas de `tests/test_ai.py` con `MVS_TEST_AI=1` pasaron todas en 118,508 s, incluidas las 5 omitidas. Se probaron la selección de flujo en audio, lotes, revinculación, pegado, monitor Qt, casos de actualización local, respaldos corruptos, cancelación y recuperación de preferencias. Se corrigieron la pista inicial de Qt y la verificación del respaldo de configuración. Se retiraron los temporales. No sustituye pantalla física, altavoces, voz chilena natural ni Windows limpio.
 - **Regresión completa del 26 de diciembre de 2026.** Con Qt sin pantalla al 125 %, fuentes de Windows, FFmpeg y `MVS_TEST_UI=1`, pasaron 347 de 352 pruebas y quedaron 5 de IA opcional omitidas; después pasaron las 7 de `test_ai.py` con `MVS_TEST_AI=1`, incluidas esas 5. Se corrigió en `Inspector` la altura mínima de un campo de Superposición en ventana baja (35 frente a 36 px) y la repetición completa quedó sin fallos. Se retiraron los temporales. No sustituye pantalla física, altavoces, voz chilena natural ni Windows limpio.
 - Se revisaron requisitos, estado, interfaz, dominio, persistencia, filtros, IA, biblioteca, scripts y pruebas. Se ejecutó el descubrimiento de **115 pruebas** con interfaz e IA habilitadas, Python 3.12.10, FFmpeg local y Qt sin pantalla al 125 %. En 323,663 s se registraron tres fallos de subprueba en un solo método de ventana baja, para Lienzo, Superposición y Audio. La primera captura no mostraba glifos legibles.
 - Al cargar fuentes de Windows explícitamente, se repitieron las **33 pruebas de interfaz** en 100,299 s y pasaron todas. Las 33 están incluidas en las 115. No hubo una segunda ejecución integral con esa configuración. No relajar las aserciones del inspector para ocultar el problema de fuentes.
@@ -590,10 +599,10 @@ El bloque no aísla automáticamente servicios nuevos. En pruebas de biblioteca,
 | A01–A03, D05–D06 | `test_subtitles.py`, casos Qt con `caption`, `test_export.py`. Añadir `test_ai.py` cuando cambie la voz |
 | A04–A05, B01, B08, C07 | `test_projects.py`, `test_project_copy.py`, `test_batch.py` y casos Qt de apertura, historial y recuperación |
 | A06–A08, D01–D04 | `test_export.py`, `test_ai.py`, `test_png_sequence.py`, Qt de biblioteca y lienzo, `test_library.py` |
-| B02–B05, E01–E07 | `test_sequence.py`, `test_trim.py`, `test_audio_tracks.py`, `test_export.py`, Qt de fotos, mezclador y grupos |
+| B02–B05, E01–E07 | `test_sequence.py`, `test_trim.py`, `test_audio_tracks.py`, `test_audio_export.py`, `test_export.py`, Qt de fotos, mezclador y grupos |
 | B06, E09–E10 | `test_export_review.py`, `test_batch.py`, `test_export.py` y Qt de resumen, perfiles y lotes |
 | B07, C01–C06, F01 | `test_ui.py` con las fuentes previstas, casos de cancelación y cierre, mediciones antes/después |
-| D07, E08, F02–F06 | `test_assistant.py`, `test_templates.py`, `test_models.py`, `test_components.py` y solo los casos Qt pertinentes |
+| D07, E08, F02–F06 | `test_assistant.py`, `test_templates.py`, `test_models.py`, `test_components.py`, `test_offline_transfer.py`, `test_local_updates.py` y los casos Qt pertinentes |
 
 ### Pruebas de aceptación por flujo
 

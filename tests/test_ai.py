@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from mi_video_studio.ai_runtime import (alignment_bounds, remove_background, save_transparent, speech_sources,
                                        subtitles_from_audio, verify_ai)
+from mi_video_studio import ai_runtime
 from mi_video_studio.audio_tracks import AudioClip, AudioPart
 from mi_video_studio.library import asset_path, save_asset, thumbnail_path
 from mi_video_studio.media import Cancelled, MediaError, Tools, capture
@@ -140,6 +141,61 @@ class AlignmentFragmentTests(unittest.TestCase):
             self.assertEqual((video.read_bytes(), voice.read_bytes()), original)
 
 
+class BackgroundCacheTests(unittest.TestCase):
+    def test_cache_key_separates_audio_streams_without_deleting_previous_cutouts(self):
+        tools = Tools.detect()
+        if tools is None:
+            self.skipTest("FFmpeg y FFprobe no disponibles")
+        with TemporaryDirectory(prefix="mvs-cache-flujos-") as directory:
+            root = Path(directory).resolve()
+            multi = root / "dos-flujos.mkv"
+            capture([tools.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=blue:s=160x90:r=30:d=2",
+                     "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2",
+                     "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=2",
+                     "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                     "-c:a", "pcm_s16le", "-shortest", multi])
+            template = root / "transparente.webm"
+            capture([tools.ffmpeg, "-v", "error", "-f", "lavfi",
+                     "-i", "color=c=red@0.0:s=160x90:r=30:d=2,format=yuva420p",
+                     "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2",
+                     "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p", "-b:v", "50k", "-deadline", "realtime",
+                     "-cpu-used", "8", "-auto-alt-ref", "0", "-c:a", "libopus", "-shortest", template])
+            template_info = tools.probe(template)
+            self.assertTrue(template_info.alpha and template_info.has_audio)
+            first, second = tools.probe(multi), tools.probe(multi, audio_index=1)
+            self.assertEqual((first.audio_index, second.audio_index), (0, 1))
+            cache = root / "cache"
+            calls = []
+
+            def fake_run(record, cancel, progress):
+                calls.append(dict(record))
+                Path(record["output"]).write_bytes(template.read_bytes())
+
+            cancel = Event()
+            with (patch.object(ai_runtime, "check_model", return_value=root / "modelo"),
+                  patch.object(ai_runtime, "background_cache", return_value=cache),
+                  patch.object(ai_runtime, "_run", side_effect=fake_run)):
+                first_cut = remove_background(tools, first, "Rápido", cancel, lambda _: None)
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(calls[0]["audio_index"], 0)
+                self.assertEqual(first_cut.path.parent, cache)
+                self.assertEqual(remove_background(tools, first, "Rápido", cancel, lambda _: None).path, first_cut.path)
+                self.assertEqual(len(calls), 1)
+                second_cut = remove_background(tools, second, "Rápido", cancel, lambda _: None)
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(calls[1]["audio_index"], 1)
+                self.assertNotEqual(second_cut.path, first_cut.path)
+                self.assertEqual([c["audio_index"] for c in calls], [0, 1])
+                self.assertTrue(first_cut.path.is_file() and second_cut.path.is_file())
+                self.assertEqual(len(list(cache.glob("*.webm"))), 2)
+                self.assertEqual(remove_background(tools, second, "Rápido", cancel, lambda _: None).path, second_cut.path)
+                self.assertEqual(len(calls), 2)
+                cancel.set()
+                with self.assertRaises(Cancelled):
+                    remove_background(tools, first, "Rápido", cancel, lambda _: None)
+                self.assertEqual(len(calls), 2)
+
+
 @unittest.skipUnless(os.getenv("MVS_TEST_AI") == "1", "Prueba de IA opcional con MVS_TEST_AI=1")
 class LocalAITests(unittest.TestCase):
     @classmethod
@@ -245,7 +301,7 @@ class LocalAITests(unittest.TestCase):
         cancel = Event()
         progress = lambda _: None
         with TemporaryDirectory(prefix="mvs-matte-persistente-") as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             cache, derived = root / "cache", root / "derivados"
             with (patch.object(ai_runtime, "background_cache", return_value=cache),
                   patch.object(ai_runtime, "derived_media_root", return_value=derived)):
